@@ -18,6 +18,7 @@ dist/
 !/docs/getting-started.md
 !/docs/configuration-conventions.md
 !/docs/detection-quality.md
+!/docs/db-session-case.md
 !/docs/reference.md
 !/docs/launch/
 
