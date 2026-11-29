@@ -112,7 +112,7 @@ Taut works alongside your formatter, linter, type checker, and tests.
 ### Two examples from backend code
 
 - **FastAPI response models.** One route returns JSON and another serves HTML. Run the check, fix the JSON route, then see what happens when the FastAPI analyzer is missing. [Try the two routes](examples/response-model/README.md).
-- **HTTP calls during a database session.** A worker calls a payment API while holding a session open. Taut reports `TX002`. Moving the call outside the session clears the finding. [Call inside the session](tests/fixtures/rules/runtime/transaction_violation.py) · [Call without an open session](tests/fixtures/rules/runtime/transaction_compliant.py).
+- **HTTP calls during a database session.** A notification worker can hold a database connection while it waits for a delivery service. [See why Taut flags the call and run the before-and-after tests](docs/db-session-case.md).
 
 ## Use it in your project
 
