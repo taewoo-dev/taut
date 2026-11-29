@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - examples/architecture/**
+      - examples/response-model/**
       - .github/workflows/demo.yml
   push:
     branches: [main]
     paths:
       - examples/architecture/**
+      - examples/response-model/**
       - .github/workflows/demo.yml
   workflow_dispatch:
 
@@ -28,3 +30,9 @@ jobs:
           node-version: "22"
       - name: Verify the published tools and unchanged policy
         run: uv run --no-project --python 3.12 --locked examples/architecture/verify.py
+      - name: Check the JSON route and HTML route with the published CLI
+        run: |
+          status=0
+          uvx --python 3.12 --from pytaut==0.10.1 taut check examples/response-model --no-cache --format json > "$RUNNER_TEMP/routes.json" || status=$?
+          test "$status" -eq 1
+          jq -e '.assurance.complete and (.diagnostics | length == 1) and (.diagnostics[0] | .rule_id == "API001" and (.message | contains("routes.greeting")))' "$RUNNER_TEMP/routes.json"
