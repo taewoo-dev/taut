@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-<p><strong>Your AI writes code. Taut checks your architecture.</strong></p>
+<p><strong>Architecture checks for Python projects</strong></p>
 
 <p>Define which modules can depend on each other.<br>
 Taut flags Python imports that break those rules, locally and in CI.</p>
@@ -109,6 +109,11 @@ Pydantic, pytest, SQLAlchemy, and Tortoise. Each check has a supported scope;
 
 Taut works alongside your formatter, linter, type checker, and tests.
 
+### Two examples from backend code
+
+- **FastAPI response models.** One route returns JSON and another serves HTML. Run the check, fix the JSON route, then see what happens when the FastAPI analyzer is missing. [Try the two routes](examples/response-model/README.md).
+- **HTTP calls during a database session.** A worker calls a payment API while holding a session open. Taut reports `TX002`. Moving the call outside the session clears the finding. [Call inside the session](tests/fixtures/rules/runtime/transaction_violation.py) · [Call without an open session](tests/fixtures/rules/runtime/transaction_compliant.py).
+
 ## Use it in your project
 
 **Working with an AI coding agent?** Give it the
@@ -162,8 +167,6 @@ settings determine whether merging is blocked.
 Try the demo or set up Taut in your project, then
 [report where you got stuck](https://github.com/taewoo-dev/taut/issues/new?template=adoption.yml).
 Include the Taut version, command, and a small reproducible example where possible.
-
-Did Taut catch a violation before code review? Give it a star to help others find it.
 
 ## Documentation
 
