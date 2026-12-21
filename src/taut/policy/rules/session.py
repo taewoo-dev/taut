@@ -283,12 +283,7 @@ def _private_local_helper(
 ) -> bool:
     if not function.name.startswith("_"):
         return False
-    callers = tuple(
-        call
-        for candidate_module in context.model.modules()
-        for call in context.model.calls_in(candidate_module)
-        if call.ref.state is ResolutionState.RESOLVED and call.ref.symbol == function.symbol_id
-    )
+    callers = context.indexes.calls_by_symbol.get(function.symbol_id, ())
     return all(call.module_id == module_id for call in callers)
 
 
@@ -348,7 +343,8 @@ def session_rule_definitions() -> tuple[RuleDefinition, ...]:
             ),
             target=RuleTarget.MODULE,
             requirements=module_requirements,
-            change_impact=ChangeImpact.SELF,
+            # A new caller changes whether a private helper is local to its module.
+            change_impact=ChangeImpact.PROJECT,
             implementation=ServiceSessionParameterRule(),
             compliant_fixtures=("tests/fixtures/rules/session_parameter/compliant.py",),
             violation_fixtures=("tests/fixtures/rules/session_parameter/violation.py",),

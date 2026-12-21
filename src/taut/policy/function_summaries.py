@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from heapq import heappop, heappush
 from itertools import chain
 from typing import Protocol
 
+from taut.analysis.graph import components_in_dependency_order
 from taut.analysis.semantic_model import SemanticModel
 from taut.configuration.catalog import AccessPath, Effect, EffectResolution, EffectResolutionState
 from taut.configuration.effective_policy import EffectivePolicy
@@ -194,22 +194,6 @@ def build_function_summary_state(
                 0,
             )
 
-    components = strongly_connected_components(graph)
-    component_by_symbol = {
-        symbol: component_index
-        for component_index, component in enumerate(components)
-        for symbol in component
-    }
-    outgoing: dict[int, set[int]] = {index: set() for index in range(len(components))}
-    dependents: dict[int, set[int]] = {index: set() for index in range(len(components))}
-    for symbol, callees in graph.items():
-        source_component = component_by_symbol[symbol]
-        for callee in callees:
-            target_component = component_by_symbol[callee]
-            if source_component != target_component:
-                outgoing[source_component].add(target_component)
-                dependents[target_component].add(source_component)
-
     affected_symbols = set(functions)
     if prior is not None:
         reverse_symbols: dict[SymbolId, set[SymbolId]] = {}
@@ -225,14 +209,12 @@ def build_function_summary_state(
                     affected_symbols.add(caller)
                     pending_symbols.append(caller)
 
-    component_summaries: dict[int, FunctionSemanticSummary] = {}
+    # Tarjan emits callees first. Propagate summaries directly instead of
+    # building a second component graph and topologically sorting it again.
+    summaries: dict[SymbolId, FunctionSemanticSummary] = {}
     reused_components = 0
     recomputed_components = 0
-    remaining = {index: len(targets) for index, targets in outgoing.items()}
-    ready = sorted(index for index, count in remaining.items() if count == 0)
-    while ready:
-        component_index = heappop(ready)
-        component = components[component_index]
+    for component in components_in_dependency_order(graph):
         reusable = (
             prior is not None
             and affected_symbols.isdisjoint(component)
@@ -243,19 +225,19 @@ def build_function_summary_state(
             summary = prior.summaries[component[0]]
             reused_components += 1
         else:
-            summary = FunctionSemanticSummary()
-            for symbol in component:
+            summary = direct[component[0]]
+            for symbol in component[1:]:
                 summary = _merge_summary(summary, direct[symbol])
-            for target in sorted(outgoing[component_index]):
-                summary = _merge_summary(summary, component_summaries[target])
+            dependencies = {
+                callee for symbol in component for callee in graph[symbol] if callee in summaries
+            }
+            for callee in sorted(dependencies):
+                summary = _merge_summary(summary, summaries[callee])
             recomputed_components += 1
-        component_summaries[component_index] = canonical_summary(summary)
-        for dependent in sorted(dependents[component_index]):
-            remaining[dependent] -= 1
-            if remaining[dependent] == 0:
-                heappush(ready, dependent)
+        shared = canonical_summary(summary)
+        for symbol in component:
+            summaries[symbol] = shared
 
-    summaries = {symbol: component_summaries[component_by_symbol[symbol]] for symbol in modules}
     return FunctionSummaryState(
         FrozenMap(sorted(summaries.items())),
         FrozenMap(sorted(direct.items())),
@@ -272,51 +254,14 @@ def build_function_summary_state(
 def strongly_connected_components(
     graph: dict[SymbolId, frozenset[SymbolId]],
 ) -> tuple[tuple[SymbolId, ...], ...]:
-    """Return deterministic SCCs without relying on Python recursion depth."""
-    visited: set[SymbolId] = set()
-    finished: list[SymbolId] = []
-    for start in sorted(graph):
-        if start in visited:
-            continue
-        stack: list[tuple[SymbolId, bool]] = [(start, False)]
-        while stack:
-            node, exiting = stack.pop()
-            if exiting:
-                finished.append(node)
-                continue
-            if node in visited:
-                continue
-            visited.add(node)
-            stack.append((node, True))
-            stack.extend((target, False) for target in sorted(graph[node], reverse=True))
-
-    reverse: dict[SymbolId, set[SymbolId]] = {symbol: set() for symbol in graph}
-    for source, targets in graph.items():
-        for target in targets:
-            reverse[target].add(source)
-
-    assigned: set[SymbolId] = set()
-    components: list[tuple[SymbolId, ...]] = []
-    for start in reversed(finished):
-        if start in assigned:
-            continue
-        members: list[SymbolId] = []
-        pending = [start]
-        assigned.add(start)
-        while pending:
-            node = pending.pop()
-            members.append(node)
-            for source in sorted(reverse[node], reverse=True):
-                if source not in assigned:
-                    assigned.add(source)
-                    pending.append(source)
-        components.append(tuple(sorted(members)))
-    return tuple(sorted(components))
+    return tuple(sorted(components_in_dependency_order(graph)))
 
 
 def _merge_summary(
     left: FunctionSemanticSummary, right: FunctionSemanticSummary
 ) -> FunctionSemanticSummary:
+    if left is right:
+        return left
     effect_access = dict(left.effect_access.items())
     for effect, access in right.effect_access.items():
         _merge_access(effect_access, effect, access)

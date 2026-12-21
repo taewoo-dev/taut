@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from taut.domain.evaluations import (
     ChangeImpact,
     EvaluationReason,
@@ -12,10 +14,13 @@ from taut.domain.facts import (
     CallFact,
     DecoratorFact,
     ExpressionSummary,
+    FieldFact,
+    FunctionFact,
 )
 from taut.domain.findings import Finding
 from taut.domain.ids import RuleId, SymbolId
 from taut.policy.context import PolicyContext
+from taut.policy.framework_indexes import has_non_empty_tags
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
 from taut.policy.rules.api_fields import (
     FIELD_RULE_ID,
@@ -45,15 +50,6 @@ _HTTP_METHODS = {
 }
 _NO_BODY_RETURNS = ("FileResponse", "NoReturn", "Never", "Response", "StreamingResponse")
 _ROUTER_CONSTRUCTORS = frozenset({"fastapi.APIRouter", "fastapi.routing.APIRouter"})
-_ROUTER_REGISTRATIONS = frozenset(
-    {
-        "fastapi.APIRouter.include_router",
-        "fastapi.FastAPI.include_router",
-        "fastapi.applications.FastAPI.include_router",
-        "fastapi.routing.APIRouter.include_router",
-    }
-)
-_ROUTER_REGISTRATION_SYMBOLS = tuple(SymbolId(symbol) for symbol in sorted(_ROUTER_REGISTRATIONS))
 
 
 def _is_endpoint(decorator: DecoratorFact) -> bool:
@@ -71,17 +67,8 @@ def _keyword(decorator: DecoratorFact, name: str) -> ExpressionSummary | None:
 def _mapping_keys(expression: ExpressionSummary, context: PolicyContext) -> tuple[str, ...] | None:
     if expression.mapping_keys is not None:
         return expression.mapping_keys
-    functions = {
-        context.model.canonical_symbol(function.symbol_id): function
-        for module_id in context.model.modules()
-        for function in context.model.module(module_id).functions
-    }
-    fields = {
-        context.model.canonical_symbol(field.symbol_id): field
-        for module_id in context.model.modules()
-        for field in context.model.module(module_id).fields
-        if field.value is not None
-    }
+    functions: Mapping[SymbolId, FunctionFact] = context.framework.mapping_functions
+    fields: Mapping[SymbolId, FieldFact] = context.framework.mapping_fields
 
     def keys_for_symbol(
         symbol: SymbolId, visiting: frozenset[SymbolId] = frozenset()
@@ -265,22 +252,6 @@ def _call_symbol(call: CallFact) -> str | None:
     return call.ref.symbol.value
 
 
-def _argument(call: CallFact, name: str) -> ExpressionSummary | None:
-    return next((item.value for item in call.arguments if item.name == name), None)
-
-
-def _positional_argument(call: CallFact, position: int) -> ExpressionSummary | None:
-    return next(
-        (item.value for item in call.arguments if item.name is None and item.position == position),
-        None,
-    )
-
-
-def _has_non_empty_tags(call: CallFact) -> bool:
-    tags = _argument(call, "tags")
-    return tags is not None and tags.collection_size != 0
-
-
 def _router_symbols_for_constructor(call: CallFact, context: PolicyContext) -> frozenset[SymbolId]:
     module = context.model.module(call.module_id)
     return frozenset(
@@ -291,34 +262,6 @@ def _router_symbols_for_constructor(call: CallFact, context: PolicyContext) -> f
         and field.location.start_line == call.location.start_line
         and any(symbol.value in _ROUTER_CONSTRUCTORS for symbol in field.value.symbols)
     )
-
-
-def _router_registration_tags(
-    target: RuleTargetRef,
-    context: PolicyContext,
-) -> dict[SymbolId, tuple[bool, ...]]:
-    if target.module_id is None:
-        return {}
-    target_zone = context.classification.get(target.module_id).zone
-    registrations: dict[SymbolId, list[bool]] = {}
-    for registration_symbol in _ROUTER_REGISTRATION_SYMBOLS:
-        for call in context.indexes.calls_by_symbol.get(registration_symbol, ()):
-            if context.classification.get(call.module_id).zone != target_zone:
-                continue
-            router = _argument(call, "router") or _positional_argument(call, 0)
-            if router is None:
-                continue
-            for symbol in router.symbols:
-                registrations.setdefault(symbol, []).append(_has_non_empty_tags(call))
-    return {symbol: tuple(values) for symbol, values in registrations.items()}
-
-
-def _all_registrations_have_tags(
-    router_symbols: frozenset[SymbolId],
-    registrations: dict[SymbolId, tuple[bool, ...]],
-) -> bool:
-    states = tuple(state for symbol in router_symbols for state in registrations.get(symbol, ()))
-    return bool(states) and all(states)
 
 
 class RouterMetadataRule:
@@ -338,14 +281,16 @@ class RouterMetadataRule:
         if uncertainty is not None:
             return uncertainty
         findings: list[Finding] = []
-        registrations = _router_registration_tags(target, context)
+        zone = context.classification.get(target.module_id).zone
         for call in module.calls:
             symbol = _call_symbol(call)
             if symbol in _ROUTER_CONSTRUCTORS:
                 router_symbols = _router_symbols_for_constructor(call, context)
-                if not _has_non_empty_tags(call) and not _all_registrations_have_tags(
-                    router_symbols,
-                    registrations,
+                if not has_non_empty_tags(call) and not (
+                    any((zone, router) in context.router_tags for router in router_symbols)
+                    and all(
+                        context.router_tags.get((zone, router), True) for router in router_symbols
+                    )
                 ):
                     findings.append(
                         build_policy_finding(
@@ -412,7 +357,7 @@ def api_rule_definitions() -> tuple[RuleDefinition, ...]:
             "Declare a docstring, responses, and a success response_model for each endpoint.",
             RuleTarget.MODULE,
             requirements,
-            ChangeImpact.SELF,
+            ChangeImpact.DEPENDENTS,
             EndpointDocumentationRule(),
             ("tests/fixtures/rules/api_endpoint/compliant.py",),
             ("tests/fixtures/rules/api_endpoint/violation.py",),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from taut.analysis.semantic_model import SnapshotSemanticModel
+from taut.domain.findings import Finding
 from taut.domain.ids import ModuleId, RuleId
 from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition
@@ -19,6 +20,7 @@ def equivalent_effect_modules(
     context: PolicyContext,
     prior: PolicyContext,
     candidates: frozenset[ModuleId],
+    prior_findings: tuple[Finding, ...] = (),
 ) -> frozenset[ModuleId]:
     """A conservative equality certificate for two audited built-in consumers.
 
@@ -39,11 +41,19 @@ def equivalent_effect_modules(
     if (
         context.function_summaries != prior.function_summaries
         or context.callback_index != prior.callback_index
+        or context.candidate_effects != prior.candidate_effects
     ):
         return frozenset()
+    # Equal effect sets do not imply equal source locations or call chains.
+    # Only modules with a previous transitive blocking finding need new evidence.
+    paths = {
+        finding.module_id
+        for finding in prior_findings
+        if finding.message_key in {"async.blocking_path", "async.possible_blocking_io"}
+    }
     old_modules: frozenset[ModuleId] = frozenset(prior.model.modules())
     return frozenset(
         module
-        for module in candidates
+        for module in candidates.difference(paths)
         if module in old_modules and context.model.module(module) is prior.model.module(module)
     )

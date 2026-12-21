@@ -319,3 +319,53 @@ User.model_dump()
         "app.a.User",
         "app.b.User",
     }
+
+
+def test_pydantic_optional_receiver_preserves_one_conditional_candidate() -> None:
+    snapshot = analyze(
+        make_source(
+            "app/models.py",
+            """from pydantic import BaseModel
+class User(BaseModel): pass
+def dump(user: User | None):
+    return user.model_dump()
+""",
+        ),
+    )
+    result = apply_fact_providers(snapshot, (PydanticProvider(),))
+    operations = cast(tuple[PydanticOperationFact, ...], result.capabilities[PYDANTIC_OPERATIONS])
+    (dump,) = operations
+    assert dump.call.ref.state is ResolutionState.CONDITIONAL
+    assert dump.operation == "model_dump"
+    assert dump.confidence is ResolutionState.CONDITIONAL
+    assert dump.model_ref is not None and dump.model_ref.symbol is None
+    assert dump.model_ref.state is ResolutionState.CONDITIONAL
+    assert [item.value for item in dump.model_ref.candidates] == ["app.models.User"]
+
+
+def test_pydantic_union_projects_only_models_without_losing_original_call_candidates() -> None:
+    snapshot = analyze(
+        make_source("app/a.py", "from pydantic import BaseModel\nclass User(BaseModel): pass\n"),
+        make_source("app/b.py", "class User: pass\n"),
+        make_source(
+            "app/main.py",
+            """if flag:
+    from app.a import User
+else:
+    from app.b import User
+User()
+User.model_validate({})
+User.unrelated()
+""",
+        ),
+    )
+    result = apply_fact_providers(snapshot, (PydanticProvider(),))
+    operations = cast(tuple[PydanticOperationFact, ...], result.capabilities[PYDANTIC_OPERATIONS])
+    assert [item.operation for item in operations] == ["construct", "model_validate"]
+    for item in operations:
+        assert item.call.ref.state is ResolutionState.AMBIGUOUS
+        assert len(item.call.ref.candidates) == 2
+        assert item.confidence is ResolutionState.CONDITIONAL
+        assert item.model_ref is not None and item.model_ref.symbol is None
+        assert item.model_ref.state is ResolutionState.CONDITIONAL
+        assert [candidate.value for candidate in item.model_ref.candidates] == ["app.a.User"]

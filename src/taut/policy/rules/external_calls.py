@@ -6,7 +6,6 @@ from taut.domain.evaluations import (
     EvaluationReason,
     RuleTarget,
     RuleTargetRef,
-    RuleVerdict,
 )
 from taut.domain.facts import AnalysisStage, ResolutionState
 from taut.domain.findings import EvidenceItem, Finding
@@ -15,6 +14,7 @@ from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
 from taut.policy.rules.helpers import (
     build_finding,
+    module_call_result,
     module_fact_uncertainty,
     unresolved_call_evaluation,
 )
@@ -36,15 +36,11 @@ class HttpTimeoutRule:
         uncertainty = unresolved_call_evaluation(
             HTTP_RULE_ID, target, context, target.module_id, tuple(configured)
         )
-        if uncertainty is not None:
-            return uncertainty
         relevant = tuple(
             call
             for call in context.model.module(target.module_id).calls
             if call.ref.state is ResolutionState.RESOLVED and call.ref.symbol in configured
         )
-        if not relevant:
-            return RuleEvaluation(HTTP_RULE_ID, target, RuleVerdict.NOT_APPLICABLE, ())
         findings = tuple(
             build_finding(
                 rule_id=HTTP_RULE_ID,
@@ -61,22 +57,22 @@ class HttpTimeoutRule:
             for call in relevant
             if "timeout" not in call.keyword_names and not call.has_keyword_unpack
         )
-        if findings:
-            return RuleEvaluation(HTTP_RULE_ID, target, RuleVerdict.FAIL, findings)
+        dynamic = None
         if any(
             "timeout" not in call.keyword_names and call.has_keyword_unpack for call in relevant
         ):
-            return RuleEvaluation(
-                HTTP_RULE_ID,
-                target,
-                RuleVerdict.INDETERMINATE,
-                (),
-                EvaluationReason(
-                    "dynamic_keywords",
-                    "Cannot statically determine whether **kwargs contains a timeout.",
-                ),
+            dynamic = EvaluationReason(
+                "dynamic_keywords",
+                "Cannot statically determine whether **kwargs contains a timeout.",
             )
-        return RuleEvaluation(HTTP_RULE_ID, target, RuleVerdict.PASS, ())
+        return module_call_result(
+            HTTP_RULE_ID,
+            target,
+            findings,
+            uncertainty,
+            extra_gap=dynamic,
+            applicable=bool(relevant),
+        )
 
 
 class ExternalCallLoggingRule:
@@ -93,13 +89,15 @@ class ExternalCallLoggingRule:
             context,
             target.module_id,
             tuple(boundaries.logged_external_calls),
+            prefixes=context.indexes.logged_external_call_prefixes,
+            effect=Effect.EXTERNAL_CALL,
         )
-        if uncertainty is not None:
-            return uncertainty
         relevant = tuple(
             call
             for call in context.model.module(target.module_id).calls
-            if (resolution := context.effect_of(call)).state is not EffectResolutionState.NO_EFFECTS
+            if call.ref.state is ResolutionState.RESOLVED
+            and (resolution := context.effect_of(call)).state
+            is not EffectResolutionState.NO_EFFECTS
             and (
                 context.indexes.is_logged_external_call(call)
                 or (
@@ -108,8 +106,6 @@ class ExternalCallLoggingRule:
                 )
             )
         )
-        if not relevant:
-            return RuleEvaluation(LOG_RULE_ID, target, RuleVerdict.NOT_APPLICABLE, ())
         findings: list[Finding] = []
         for call in relevant:
             wrapped = context.symbol_in(
@@ -135,9 +131,9 @@ class ExternalCallLoggingRule:
                     evidence=(EvidenceItem("call", call.ref.written_name),),
                 )
             )
-        if findings:
-            return RuleEvaluation(LOG_RULE_ID, target, RuleVerdict.FAIL, tuple(findings))
-        return RuleEvaluation(LOG_RULE_ID, target, RuleVerdict.PASS, ())
+        return module_call_result(
+            LOG_RULE_ID, target, findings, uncertainty, applicable=bool(relevant)
+        )
 
 
 def external_call_rule_definitions() -> tuple[RuleDefinition, RuleDefinition]:

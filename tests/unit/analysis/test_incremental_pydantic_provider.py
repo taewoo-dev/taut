@@ -210,3 +210,21 @@ def test_executor_provenance_path_matches_full_snapshot() -> None:
         new, (provider,), previous, frozenset({ModuleId("app.model")})
     )
     assert incremental == apply_fact_providers(new, (PydanticProvider(),))
+
+
+def test_mixed_receiver_union_incremental_matches_fresh_and_recovers() -> None:
+    provider = PydanticProvider()
+    single = (
+        "from app.model import User\nclass Other: pass\ndef dump(u: User): return u.model_dump()"
+    )
+    mixed = single.replace("u: User", "u: User | Other")
+    old = analyze(_model(), make_source("app/use.py", single))
+    new = analyze(_model(), make_source("app/use.py", mixed))
+    impacted = frozenset({ModuleId("app.use")})
+    baseline = provider.analyze(old)
+    changed = provider.analyze_incremental(new, baseline, impacted)
+    assert changed == provider.analyze(new)
+    (operation,) = cast(tuple[PydanticOperationFact, ...], changed[PYDANTIC_OPERATIONS])
+    assert operation.model_ref and operation.model_ref.symbol is None
+    assert [model.value for model in operation.model_ref.candidates] == ["app.model.User"]
+    assert provider.analyze_incremental(old, changed, impacted) == baseline

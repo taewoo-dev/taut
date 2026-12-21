@@ -53,6 +53,7 @@ def configuration_schema_payload() -> dict[str, object]:
             "exception_code_argument_names": "accepted constructor keyword names",
             "exception_code_field_names": "accepted class field names",
             "test_http_fixture_symbols": "approved pytest fixture symbols",
+            "test_fixture_allowed_roles": "allowed fixture roles, including indirect dependencies",
         },
         "size": {
             "default_max_lines": "positive project-wide fallback",

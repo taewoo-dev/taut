@@ -17,7 +17,7 @@ from taut.configuration.catalog import (
     EffectResolver,
 )
 from taut.configuration.effective_policy import EffectivePolicy, PolicyApproval
-from taut.configuration.manifest import ClassificationIndex
+from taut.configuration.manifest import ClassificationIndex, Zone
 from taut.domain.database_operations import DatabaseOperation
 from taut.domain.facts import CallFact, ResolutionState
 from taut.domain.frozen import FrozenMap
@@ -28,6 +28,8 @@ from taut.policy.atomicity_summaries import (
 )
 from taut.policy.callback_effects import CallbackEffectIndex
 from taut.policy.exception_evidence import ExceptionEvidenceCache
+from taut.policy.fixture_index import FixtureIndex
+from taut.policy.framework_indexes import FrameworkIndexes, router_tags_by_zone
 from taut.policy.function_summaries import (
     FunctionSemanticSummary,
     FunctionSummaryState,
@@ -39,6 +41,7 @@ from taut.policy.native_function_summaries import (
     SummaryBackend,
     build_native_function_summary_state,
 )
+from taut.policy.possible_effects import CandidateEffects, candidate_effects
 from taut.policy.symbol_contracts import SymbolContractIndex
 
 
@@ -74,6 +77,18 @@ class PolicyContext:
     exception_evidence_cache: ExceptionEvidenceCache = field(
         default_factory=ExceptionEvidenceCache, repr=False, compare=False
     )
+
+    @cached_property
+    def framework(self) -> FrameworkIndexes:
+        return FrameworkIndexes(self.model)
+
+    @cached_property
+    def router_tags(self) -> Mapping[tuple[Zone, SymbolId], bool]:
+        return router_tags_by_zone(self.indexes, self.classification)
+
+    @cached_property
+    def fixture_index(self) -> FixtureIndex:
+        return FixtureIndex(self.model)
 
     @cached_property
     def indexes(self) -> PolicyIndexes:
@@ -139,6 +154,10 @@ class PolicyContext:
     def function_summaries(self) -> Mapping[SymbolId, FunctionSemanticSummary]:
         return self.function_summary_state.summaries
 
+    def cached_function_summary_state(self) -> FunctionSummaryState | None:
+        value = self.__dict__.get("function_summary_state")
+        return value if isinstance(value, FunctionSummaryState) else None
+
     @cached_property
     def atomicity_summary_state(self) -> AtomicitySummaryState:
         builder = (
@@ -188,6 +207,10 @@ class PolicyContext:
             if access is AccessPath.APPROVED_WRAPPER
             else None,
         )
+
+    @cached_property
+    def candidate_effects(self) -> CandidateEffects:
+        return candidate_effects(self.model, self.canonical_catalog, self.function_summaries)
 
     def function_summary(self, symbol: SymbolId | None) -> FunctionSemanticSummary | None:
         if symbol is None:

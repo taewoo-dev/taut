@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from fnmatch import fnmatchcase
-from pathlib import Path
 
 from taut.analysis.framework.fastapi import FASTAPI_ENDPOINTS, FASTAPI_ROUTERS
 from taut.analysis.framework.pydantic import PYDANTIC_MODELS
@@ -34,11 +33,10 @@ from taut.domain.assurance import (
 from taut.domain.snapshot import AnalysisSnapshot
 from taut.loading.source_discovery import SourceDiscoveryResult
 from taut.onboarding_contributors import onboarding_framework_specs
-from taut.project_observation import python_files
 
 
 def audit_project_assurance(
-    project_root: Path,
+    inventory: tuple[str, ...],
     config: ProjectConfiguration,
     discovery: SourceDiscoveryResult,
     snapshot: AnalysisSnapshot,
@@ -49,7 +47,7 @@ def audit_project_assurance(
     unused_approvals: tuple[str, ...] = (),
     evidence_cache: FeatureEvidenceCache | None = None,
 ) -> AssuranceReport:
-    all_python = _project_python_files(project_root, config.force_include)
+    all_python = frozenset(inventory)
     analyzed = frozenset(source.path.value for source in discovery.sources)
     accounted = analyzed.union(
         entry.path.value for entry in discovery.report.entries if entry.reason == "shadowed_stub"
@@ -159,7 +157,7 @@ def audit_project_assurance(
     filtered, used_assertions = _apply_assertions(raw_evidence, config)
     feature_reports: list[FeatureAssurance] = []
     for name, expectation in config.assurance.features.items():
-        evidence = tuple(sorted(filtered.get(name, ())))
+        evidence = tuple(sorted({item.for_display() for item in filtered.get(name, ())}))
         detected = bool(evidence)
         feature_reports.append(FeatureAssurance(name, expectation.value, detected, evidence))
         if expectation is FeatureExpectation.REQUIRED and not detected:
@@ -232,12 +230,6 @@ def audit_project_assurance(
         issues=tuple(sorted(set(issues))),
         used_assertions=tuple(sorted(used_assertions)),
     )
-
-
-def _project_python_files(
-    project_root: Path, force_include: tuple[str, ...] = ()
-) -> frozenset[str]:
-    return frozenset(python_files(project_root, force_include))
 
 
 def _reasoned_exclusions(

@@ -13,8 +13,9 @@ from subprocess import Popen
 from typing import cast
 
 from taut import __version__
-from taut.check_service import CheckCounters, CheckRequest, CheckResult, StageTiming
+from taut.check_contracts import CheckCounters, CheckOutput, CheckRequest, StageTiming
 from taut.daemon_protocol import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
     PROTOCOL_VERSION,
     REQUEST_TIMEOUT_SECONDS,
     CheckWire,
@@ -24,7 +25,6 @@ from taut.daemon_protocol import (
     receive_response,
     send_request,
 )
-from taut.daemon_server import DEFAULT_IDLE_TIMEOUT_SECONDS
 from taut.daemon_state import (
     DaemonStatus,
     compatible,
@@ -104,7 +104,7 @@ def restart_daemon(root: Path) -> DaemonStatus:
     return start_daemon(root)
 
 
-def check_daemon(request: CheckRequest, *, retry: bool = True) -> CheckResult:
+def check_daemon(request: CheckRequest, *, retry: bool = True) -> CheckOutput:
     root = request.project_root.resolve()
     status = start_daemon(root)
     try:
@@ -118,11 +118,10 @@ def check_daemon(request: CheckRequest, *, retry: bool = True) -> CheckResult:
     if not response.ok:
         raise DaemonError(response.error or "daemon check failed")
     counters = cast(CountersWire, response.counters)  # type: ignore[redundant-cast]
-    return CheckResult(
+    return CheckOutput(
         stdout=response.stdout,
         stderr=response.stderr,
         exit_code=response.exit_code,
-        report=None,
         timings=tuple(StageTiming(item.name, item.milliseconds) for item in response.timings),
         counters=CheckCounters(
             counters.reparsed_modules,

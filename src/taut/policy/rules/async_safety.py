@@ -13,6 +13,7 @@ from taut.domain.findings import EvidenceItem
 from taut.domain.ids import RuleId
 from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
+from taut.policy.rules.blocking_path import explain_blocking
 from taut.policy.rules.helpers import (
     build_finding,
     target_uncertainty,
@@ -20,7 +21,7 @@ from taut.policy.rules.helpers import (
 )
 
 RULE_ID = RuleId("ASYNC001")
-RULE_VERSION = 4
+RULE_VERSION = 5
 _ALL_ZONES = frozenset({Zone("prod"), Zone("test"), Zone("migration"), Zone("script")})
 
 
@@ -45,15 +46,10 @@ class BlockingCallInAsyncRule:
             or Effect.IO_BLOCKING not in resolution.effects
         ):
             uncertain = unresolved_effect_evaluation(
-                RULE_ID, target, context, call.id, frozenset({Effect.IO_BLOCKING})
+                RULE_ID, target, context, call.id, frozenset({Effect.IO_BLOCKING}), transitive=True
             )
             if uncertain is not None:
                 return uncertain
-        if resolution.state is EffectResolutionState.SYMBOL_UNRESOLVED:
-            return RuleEvaluation(RULE_ID, target, RuleVerdict.NOT_APPLICABLE, ())
-        if resolution.state is not EffectResolutionState.MATCHED:
-            return RuleEvaluation(RULE_ID, target, RuleVerdict.NOT_APPLICABLE, ())
-        if Effect.IO_BLOCKING not in resolution.effects:
             return RuleEvaluation(RULE_ID, target, RuleVerdict.NOT_APPLICABLE, ())
         if resolution.access_path is AccessPath.APPROVED_WRAPPER:
             return RuleEvaluation(RULE_ID, target, RuleVerdict.PASS, ())
@@ -72,6 +68,7 @@ class BlockingCallInAsyncRule:
             location=call.location,
             evidence=(EvidenceItem("effect", Effect.IO_BLOCKING.value),),
         )
+        finding = explain_blocking(finding, call, context)
         return RuleEvaluation(RULE_ID, target, RuleVerdict.FAIL, (finding,))
 
 

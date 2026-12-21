@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from taut.domain.ids import display_symbol
 
 
 @dataclass(frozen=True, order=True)
@@ -9,6 +11,13 @@ class AssuranceEvidence:
     kind: str
     target: str
     path: str
+
+    def for_display(self) -> AssuranceEvidence:
+        """Redact dynamic receivers after matching assertions against exact evidence."""
+        if self.kind != "symbol":
+            return self
+        label = display_symbol(self.target)
+        return self if label == self.target else replace(self, target=label)
 
 
 @dataclass(frozen=True, order=True)

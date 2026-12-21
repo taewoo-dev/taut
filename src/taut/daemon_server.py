@@ -14,6 +14,7 @@ from pathlib import Path
 from taut import __version__
 from taut.check_service import CheckRequest, ResidentCheckSession
 from taut.daemon_protocol import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
     PROTOCOL_VERSION,
     REQUEST_TIMEOUT_SECONDS,
     STATUS_SCHEMA_VERSION,
@@ -33,8 +34,6 @@ from taut.daemon_state import (
 )
 from taut.domain.location import ConfigPath
 from taut.policy.packs import plugin_environment_digest
-
-DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60.0
 
 
 class DaemonServer:

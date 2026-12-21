@@ -4,6 +4,7 @@ import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from taut.analysis.contracts import TypeTarget
 from taut.domain.facts import GuardKind, ResolutionState, SymbolRef
 from taut.domain.ids import FactId, SymbolId
 
@@ -13,22 +14,53 @@ class BindingState:
     candidates: frozenset[SymbolId]
     definite: bool = True
     binding_ids: frozenset[FactId] = frozenset()
+    # Store types with their binding so reassignments and branch rollback
+    # cannot accidentally retain stale receiver or type-alias information.
+    value_type: TypeTarget | None = None
+    alias_target: TypeTarget | None = None
+    # The stored callable captures the receiver at assignment time. Its
+    # method name may differ on each branch, even for the same receiver.
+    bound_method: TypeTarget | None = None
+    non_null: bool = False
 
 
-FlowSnapshot = tuple[
-    dict[SymbolId | None, dict[str, SymbolId]],
-    dict[SymbolId | None, dict[str, BindingState]],
-    dict[SymbolId | None, dict[str, SymbolId]],
-]
+def join_types(options: Sequence[TypeTarget | None]) -> TypeTarget | None:
+    """Keep a definite type only if every branch provides the same evidence."""
+    first = options[0]
+    if all(other == first for other in options[1:]):
+        return first
+    candidates: set[SymbolId] = set()
+    for option in options:
+        if isinstance(option, SymbolId):
+            candidates.add(option)
+        elif option:
+            candidates.update(option)
+    return tuple(sorted(candidates)) or None
+
+
+def join_bindings(states: Sequence[BindingState | None]) -> BindingState:
+    """Combine the binding evidence observed on multiple execution paths."""
+    return BindingState(
+        candidates=frozenset(item for state in states if state for item in state.candidates),
+        definite=all(state is not None and state.definite for state in states),
+        binding_ids=frozenset(item for state in states if state for item in state.binding_ids),
+        value_type=join_types([state.value_type if state else None for state in states]),
+        alias_target=join_types([state.alias_target if state else None for state in states]),
+        bound_method=join_types([state.bound_method if state else None for state in states]),
+        non_null=all(state is not None and state.non_null for state in states),
+    )
+
+
+BindingKey = tuple[SymbolId | None, str]
+FlowPath = dict[BindingKey, BindingState]
 GuardedVisitor = Callable[[Sequence[ast.stmt], GuardKind, bool], object]
 
 
 class PythonScopeFlow:
     current_scope: SymbolId | None
-    bindings: dict[SymbolId | None, dict[str, SymbolId]]
     binding_states: dict[SymbolId | None, dict[str, BindingState]]
-    types: dict[SymbolId | None, dict[str, SymbolId]]
-    _shared_flow_maps: set[int]
+    type_bindings: dict[SymbolId | None, dict[str, BindingState]]
+    _branch_baselines: list[dict[BindingKey, BindingState | None]]
     _type_checking_depth: int
     _type_resolution_depth: int
 
@@ -38,92 +70,39 @@ class PythonScopeFlow:
     def _declare_assignment(self, name: str) -> None:
         raise NotImplementedError
 
-    def _flow_snapshot(self) -> FlowSnapshot:
-        bindings = dict(self.bindings)
-        states = dict(self.binding_states)
-        types = dict(self.types)
-        self._shared_flow_maps.update(id(values) for values in bindings.values())
-        self._shared_flow_maps.update(id(values) for values in states.values())
-        self._shared_flow_maps.update(id(values) for values in types.values())
-        return bindings, states, types
+    def _write_binding(self, scope: SymbolId | None, name: str, state: BindingState) -> None:
+        # The first write owns the undo record. A nested path's merged values
+        # pass through this same hook so its parent sees exactly those writes.
+        bindings = self.binding_states[scope]
+        if self._branch_baselines:
+            self._branch_baselines[-1].setdefault((scope, name), bindings.get(name))
+        elif scope in self.type_bindings:
+            self.type_bindings[scope].pop(name, None)
+        bindings[name] = state
 
-    def _restore_flow(self, snapshot: FlowSnapshot) -> None:
-        bindings, states, types = snapshot
-        self.bindings.clear()
-        self.bindings.update(bindings)
-        self.binding_states.clear()
-        self.binding_states.update(states)
-        self.types.clear()
-        self.types.update(types)
+    def _begin_path(self) -> None:
+        self._branch_baselines.append({})
 
-    def _prepare_flow_write(self, scope: SymbolId | None) -> None:
-        bindings = self.bindings[scope]
-        if id(bindings) in self._shared_flow_maps:
-            self.bindings[scope] = dict(bindings)
-        states = self.binding_states[scope]
-        if id(states) in self._shared_flow_maps:
-            self.binding_states[scope] = dict(states)
-        types = self.types[scope]
-        if id(types) in self._shared_flow_maps:
-            self.types[scope] = dict(types)
+    def _finish_path(self) -> FlowPath:
+        """Capture modified bindings and restore the input for the next sibling."""
+        path: FlowPath = {}
+        for (scope, name), before in self._branch_baselines.pop().items():
+            bindings = self.binding_states[scope]
+            path[scope, name] = bindings[name]
+            if before is None:
+                del bindings[name]
+            else:
+                bindings[name] = before
+        return path
 
-    def _merge_flows(self, snapshots: Sequence[FlowSnapshot]) -> None:
-        if not snapshots:
-            self.bindings.clear()
-            self.binding_states.clear()
-            self.types.clear()
-            return
-        first_bindings, first_states, first_types = snapshots[0]
-        if all(
-            bindings == first_bindings and states == first_states and types == first_types
-            for bindings, states, types in snapshots[1:]
-        ):
-            self._restore_flow(snapshots[0])
-            return
-        scopes: set[SymbolId | None] = set()
-        for _, states, _ in snapshots:
-            scopes.update(states)
-        merged_bindings: dict[SymbolId | None, dict[str, SymbolId]] = {}
-        merged_states: dict[SymbolId | None, dict[str, BindingState]] = {}
-        for scope in scopes:
-            names: set[str] = set()
-            for _, states, _ in snapshots:
-                names.update(states.get(scope, {}))
-            scope_bindings: dict[str, SymbolId] = {}
-            scope_states: dict[str, BindingState] = {}
-            for name in names:
-                path_states = [states.get(scope, {}).get(name) for _, states, _ in snapshots]
-                candidates = frozenset(
-                    candidate
-                    for state in path_states
-                    if state is not None
-                    for candidate in state.candidates
-                )
-                binding_ids = frozenset(
-                    binding_id
-                    for state in path_states
-                    if state is not None
-                    for binding_id in state.binding_ids
-                )
-                definite = all(state is not None and state.definite for state in path_states)
-                scope_states[name] = BindingState(candidates, definite, binding_ids)
-                if len(candidates) == 1:
-                    scope_bindings[name] = next(iter(candidates))
-            merged_bindings[scope] = scope_bindings
-            merged_states[scope] = scope_states
-        self.bindings.clear()
-        self.bindings.update(merged_bindings)
-        self.binding_states.clear()
-        self.binding_states.update(merged_states)
-        self.types.clear()
-        # Only retain a receiver type when every reachable path agrees. A
-        # last-visited branch is not evidence for a definite method identity.
-        for scope, values in first_types.items():
-            self.types[scope] = {
-                name: value
-                for name, value in values.items()
-                if all(types.get(scope, {}).get(name) == value for _, _, types in snapshots[1:])
-            }
+    def _merge_flows(self, paths: Sequence[FlowPath]) -> None:
+        # A missing key means the branch inherited its input. An absent
+        # input makes a name conditional if only some paths define it.
+        changed = {key for path in paths for key in path}
+        for scope, name in changed:
+            before = self.binding_states[scope].get(name)
+            states = [path.get((scope, name), before) for path in paths]
+            self._write_binding(scope, name, join_bindings(states))
 
     def _enter_type_checking(self) -> None:
         self._type_checking_depth += 1
@@ -139,15 +118,14 @@ class PythonScopeFlow:
 
     def _branch_result(
         self,
-        baseline: FlowSnapshot,
         statements: Sequence[ast.stmt],
         guarded: GuardedVisitor,
         guard: GuardKind = GuardKind.CONDITIONAL,
         type_checking: bool = False,
-    ) -> FlowSnapshot:
-        self._restore_flow(baseline)
+    ) -> FlowPath:
+        self._begin_path()
         guarded(statements, guard, type_checking)
-        return self._flow_snapshot()
+        return self._finish_path()
 
     def _visit_if_flow(
         self, node: ast.If, visit: Callable[[ast.AST], object], guarded: GuardedVisitor
@@ -157,18 +135,19 @@ class PythonScopeFlow:
         type_checking = test_ref.state is ResolutionState.RESOLVED and test_ref.symbol == SymbolId(
             "typing.TYPE_CHECKING"
         )
-        baseline = self._flow_snapshot()
         body = self._branch_result(
-            baseline,
             node.body,
             guarded,
             GuardKind.TYPE_CHECKING_ONLY if type_checking else GuardKind.CONDITIONAL,
             type_checking,
         )
-        alternative = (
-            self._branch_result(baseline, node.orelse, guarded) if node.orelse else baseline
-        )
+        alternative = self._branch_result(node.orelse, guarded) if node.orelse else {}
         self._merge_flows([alternative] if type_checking else [body, alternative])
+        if type_checking:
+            # Publish the type-only branch after restoring the runtime path.
+            # Preserve its conditional bindings, including nested alias joins.
+            for (scope, name), state in body.items():
+                self.type_bindings[scope][name] = state
 
     def _visit_loop_flow(
         self,
@@ -177,18 +156,19 @@ class PythonScopeFlow:
         guarded: GuardedVisitor,
     ) -> None:
         visit(node.iter if isinstance(node, (ast.For, ast.AsyncFor)) else node.test)
-        baseline = self._flow_snapshot()
-        self._restore_flow(baseline)
+        self._begin_path()
         if isinstance(node, (ast.For, ast.AsyncFor)):
             visit(node.target)
         guarded(node.body, GuardKind.CONDITIONAL, False)
-        body = self._flow_snapshot()
-        zero = self._branch_result(baseline, node.orelse, guarded) if node.orelse else baseline
+        body = self._finish_path()
+        zero = self._branch_result(node.orelse, guarded) if node.orelse else {}
         if node.orelse:
             break_path = body
-            self._restore_flow(body)
+            self._begin_path()
+            for (scope, name), state in body.items():
+                self._write_binding(scope, name, state)
             guarded(node.orelse, GuardKind.CONDITIONAL, False)
-            body = self._flow_snapshot()
+            body = self._finish_path()
             self._merge_flows([body, zero, break_path])
         else:
             self._merge_flows([body, zero])
@@ -199,13 +179,12 @@ class PythonScopeFlow:
         visit: Callable[[ast.AST], object],
         guarded: GuardedVisitor,
     ) -> None:
-        baseline = self._flow_snapshot()
-        self._restore_flow(baseline)
+        self._begin_path()
         for statement in (*node.body, *node.orelse):
             visit(statement)
-        paths = [self._flow_snapshot()]
+        paths = [self._finish_path()]
         for handler in node.handlers:
-            self._restore_flow(baseline)
+            self._begin_path()
             if handler.type is not None:
                 visit(handler.type)
             if handler.name:
@@ -214,7 +193,7 @@ class PythonScopeFlow:
                 if record_exception is not None:
                     record_exception(handler)
             guarded(handler.body, GuardKind.CONDITIONAL, False)
-            paths.append(self._flow_snapshot())
+            paths.append(self._finish_path())
         self._merge_flows(paths)
         for statement in node.finalbody:
             visit(statement)
@@ -223,11 +202,10 @@ class PythonScopeFlow:
         self, node: ast.Match, visit: Callable[[ast.AST], object], guarded: GuardedVisitor
     ) -> None:
         visit(node.subject)
-        baseline = self._flow_snapshot()
-        paths: list[FlowSnapshot] = []
+        paths: list[FlowPath] = []
         exhaustive = False
         for case in node.cases:
-            self._restore_flow(baseline)
+            self._begin_path()
             for child in ast.walk(case.pattern):
                 if isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
                     self._declare_assignment(child.name)
@@ -237,12 +215,12 @@ class PythonScopeFlow:
             if case.guard is not None:
                 visit(case.guard)
             guarded(case.body, GuardKind.CONDITIONAL, False)
-            paths.append(self._flow_snapshot())
+            paths.append(self._finish_path())
             exhaustive = exhaustive or (
                 isinstance(case.pattern, ast.MatchAs)
                 and case.pattern.pattern is None
                 and case.guard is None
             )
         if not exhaustive:
-            paths.append(baseline)
+            paths.append({})
         self._merge_flows(paths)

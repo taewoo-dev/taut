@@ -101,7 +101,7 @@ class ResponseMappingRule:
                     )
                     for call in module.calls
                     if call.enclosing_symbol == method_symbol
-                    and _is_bulk_mapping(call, class_fact.symbol_id)
+                    and _direct_mapping(call, module.calls, class_fact.symbol_id)
                 )
                 findings.extend(
                     _finding(
@@ -123,6 +123,19 @@ class ResponseMappingRule:
         if findings:
             return RuleEvaluation(RULE_ID, target, RuleVerdict.FAIL, tuple(findings))
         return RuleEvaluation(RULE_ID, target, RuleVerdict.PASS, ())
+
+
+def _direct_mapping(call: CallFact, calls: tuple[CallFact, ...], response_symbol: SymbolId) -> bool:
+    if _is_bulk_mapping(call, response_symbol):
+        return True
+    # The mapper rule checks how fields are copied. An opaque input cannot
+    # identify a library, but a dump fed directly to a bulk constructor is
+    # still observable in the call structure.
+    return (
+        call.ref.symbol is None
+        and call.ref.written_name.endswith((".model_dump", ".dict"))
+        and _feeds_response_construction(call, calls, response_symbol)
+    )
 
 
 def _is_bulk_mapping(call: CallFact, response_symbol: SymbolId) -> bool:

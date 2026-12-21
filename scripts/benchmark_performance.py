@@ -32,7 +32,7 @@ from taut.analysis.project_analyzer import ProjectAnalyzer
 from taut.analysis.providers import FactProviderV1, apply_fact_providers
 from taut.analysis.python.language_adapter import PythonAstAdapter
 from taut.analysis.semantic_model import SnapshotSemanticModel
-from taut.check_service import CheckRequest, CheckResult
+from taut.check_contracts import CheckOutput, CheckRequest
 from taut.configuration.catalog import EffectResolver
 from taut.configuration.manifest import ProjectManifest, Role, RoleMatcher, Zone
 from taut.configuration.validation import validate_classification_for_policy
@@ -76,7 +76,7 @@ def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _daemon_sample(check: CheckResult, elapsed: float) -> dict[str, object]:
+def _daemon_sample(check: CheckOutput, elapsed: float) -> dict[str, object]:
     return {
         "wall_seconds": elapsed,
         "stdout_sha256": _digest(check.stdout),
@@ -418,7 +418,7 @@ def request_for(count: int, *, mixed: bool) -> AnalysisRequest:
     adapter = PythonAstAdapter()
     return AnalysisRequest(
         ProjectRoot(Path("/pytaut-benchmark")),
-        tuple(_source(i, mixed) for i in range(count)),
+        tuple(sorted((_source(i, mixed) for i in range(count)), key=lambda s: s.path.value)),
         LanguageSettings(),
         ResolverSettings(),
         FrozenMap(((adapter.identity.name, adapter.identity.version),)),
@@ -480,13 +480,20 @@ def measure(request: AnalysisRequest) -> Measurement:
 def run(scale: str, *, mixed: bool, repeats: int) -> dict[str, object]:
     request = request_for(SCALES[scale], mixed=mixed)
     measurements = [measure(request) for _ in range(repeats)]
+    if any(
+        item.modules != len(request.sources) or item.analysis_issues or item.engine_issues
+        for item in measurements
+    ):
+        raise RuntimeError(f"{scale} benchmark produced incomplete analysis or engine errors")
+    if len({item.snapshot_digest for item in measurements}) != 1:
+        raise RuntimeError(f"{scale} benchmark produced inconsistent snapshot digests")
     return {
         "mode": "synthetic",
         "scale": scale,
         "fixture": "mixed-fastapi-sqlalchemy-pydantic" if mixed else "generic-python",
         "sources": len(request.sources),
         "repeats": [item.__dict__ for item in measurements],
-        "deterministic_digest": len({item.snapshot_digest for item in measurements}) == 1,
+        "deterministic_digest": True,
     }
 
 

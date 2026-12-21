@@ -1,0 +1,122 @@
+{
+  "schema_version": 2,
+  "kind": "synthetic_project",
+  "reviewer": "Taut repository review",
+  "files": {
+    "pyproject.toml": "[tool.taut]\nschema_version = 5\nstrict = true\nproviders = [\"taut.python-core\", \"taut.sqlalchemy\"]\ninclude = [\"app/*.py\"]\n\n[tool.taut.roles]\nrouter = [\"app/router.py\"]\ndata = [\"app/storage.py\"]\n\n[tool.taut.allow]\nrouter = [\"router\", \"data\"]\ndata = [\"data\"]\n\n[tool.taut.transaction]\nowner_roles = [\"data\"]\nsession_providers = [\"app.storage.session\"]\nboundary_contexts = [\"sqlalchemy.ext.asyncio.AsyncSession.begin\"]\n\n[tool.taut.code_conventions]\nmodel_roles = [\"data\"]\n\n[tool.taut.assurance.features]\napi = \"absent\"\nschema = \"absent\"\ndto = \"absent\"\nsnapshot = \"absent\"\nexception_registry = \"absent\"\nenum = \"absent\"\ndatabase = \"required\"\ntransaction = \"required\"\nexternal_calls = \"required\"\nsecurity = \"required\"\ntests = \"absent\"\nmigrations = \"absent\"\nscripts = \"absent\"\n\n\n[[tool.taut.boundaries]]\nname = \"raw-query\"\nroles = [\"router\"]\nforbidden_calls = [\"psycopg.Connection.execute\"]\n",
+    "app/storage.py": "from sqlalchemy.ext.asyncio import AsyncSession as Session\n\nclass Journal:\n    async def commit(self): pass\n    def execute(self, statement): pass\n    def post(self, url): pass\n\nasync def session(db: Session):\n    async with db.begin():\n        yield db\n",
+    "app/router.py": "from typing import Any\nimport httpx\nfrom psycopg import Connection\nfrom app.storage import Journal, Session\n\nasync def complete(db: Session, log: Journal):\n    save = getattr(db, \"commit\")\n    record = getattr(log, \"commit\")\n    await save()\n    await record()\n\ndef query(db: Connection[dict[str, Any]], log: Journal, statement):\n    connection = db\n    connection.execute(statement)\n    log.execute(statement)\n\nclass Dispatcher:\n    def __init__(self):\n        self.fast = httpx.AsyncClient()\n        self.slow = httpx.Client()\n\n    async def send(self, url, log: Journal):\n        await self.fast.post(url)\n        self.slow.post(url)\n        log.post(url)\n        await self.fast.aclose()\n"
+  },
+  "cases": [
+    {
+      "id": "stored_commit",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 9,
+      "column": 11,
+      "role": "router",
+      "target": "sqlalchemy.ext.asyncio.AsyncSession.commit",
+      "violation": true,
+      "reason": "The stored bound session method commits outside the transaction owner."
+    },
+    {
+      "id": "stored_journal",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 10,
+      "column": 11,
+      "role": "router",
+      "target": "app.storage.Journal.commit",
+      "violation": false,
+      "reason": "The stored method belongs to a journal with no transaction effect."
+    },
+    {
+      "id": "driver_query",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 14,
+      "column": 5,
+      "role": "router",
+      "target": "psycopg.Connection.execute",
+      "violation": true,
+      "reason": "The row parameter and local alias preserve the forbidden driver receiver."
+    },
+    {
+      "id": "journal_query",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 15,
+      "column": 5,
+      "role": "router",
+      "target": "app.storage.Journal.execute",
+      "violation": false,
+      "reason": "The configured boundary applies to the driver, and the journal is independent."
+    },
+    {
+      "id": "fast_post",
+      "rule": "LOG001",
+      "path": "app/router.py",
+      "line": 23,
+      "column": 15,
+      "role": "router",
+      "target": "httpx.AsyncClient.post",
+      "violation": true,
+      "reason": "The adapter sends an HTTP request outside a registered logging scope."
+    },
+    {
+      "id": "fast_async",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 23,
+      "column": 15,
+      "role": "router",
+      "target": "httpx.AsyncClient.post",
+      "violation": false,
+      "reason": "The asynchronous client request is awaited."
+    },
+    {
+      "id": "slow_post",
+      "rule": "LOG001",
+      "path": "app/router.py",
+      "line": 24,
+      "column": 9,
+      "role": "router",
+      "target": "httpx.Client.post",
+      "violation": true,
+      "reason": "The adapter sends an HTTP request outside a registered logging scope."
+    },
+    {
+      "id": "slow_async",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 24,
+      "column": 9,
+      "role": "router",
+      "target": "httpx.Client.post",
+      "violation": true,
+      "reason": "The synchronous client blocks in async code."
+    },
+    {
+      "id": "journal_post",
+      "rule": "LOG001",
+      "path": "app/router.py",
+      "line": 25,
+      "column": 9,
+      "role": "router",
+      "target": "app.storage.Journal.post",
+      "violation": false,
+      "reason": "This project-local journal method sends no HTTP request."
+    },
+    {
+      "id": "close_transport",
+      "rule": "LOG001",
+      "path": "app/router.py",
+      "line": 26,
+      "column": 15,
+      "role": "router",
+      "target": "httpx.AsyncClient.aclose",
+      "violation": false,
+      "reason": "Async transport shutdown issues no HTTP request."
+    }
+  ]
+}

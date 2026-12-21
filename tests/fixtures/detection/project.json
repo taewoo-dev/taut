@@ -1,0 +1,78 @@
+{
+  "schema_version": 2,
+  "kind": "synthetic_project",
+  "reviewer": "Taut repository review",
+  "files": {
+    "pyproject.toml": "[tool.taut]\nschema_version = 5\nstrict = true\nproviders = [\"taut.python-core\", \"taut.sqlalchemy\"]\ninclude = [\"app/*.py\"]\n\n[tool.taut.roles]\nrouter = [\"app/router.py\"]\ndata = [\"app/storage.py\"]\n\n[tool.taut.allow]\nrouter = [\"router\", \"data\"]\ndata = [\"data\"]\n\n[tool.taut.transaction]\nowner_roles = [\"data\"]\nsession_providers = [\"app.storage.session\"]\nboundary_contexts = [\"sqlalchemy.ext.asyncio.AsyncSession.begin\"]\n\n[tool.taut.code_conventions]\nmodel_roles = [\"data\"]\n\n[tool.taut.assurance.features]\napi = \"absent\"\nschema = \"absent\"\ndto = \"absent\"\nsnapshot = \"absent\"\nexception_registry = \"absent\"\nenum = \"absent\"\ndatabase = \"required\"\ntransaction = \"required\"\nexternal_calls = \"absent\"\nsecurity = \"absent\"\ntests = \"absent\"\nmigrations = \"absent\"\nscripts = \"absent\"\n\n\n[[tool.taut.boundaries]]\nname = \"raw-query\"\nroles = [\"router\"]\nforbidden_calls = [\"sqlalchemy.ext.asyncio.AsyncSession.execute\"]\n",
+    "app/storage.py": "from sqlalchemy.ext.asyncio import AsyncSession as Session\nimport time\n\nclass Journal:\n    async def rollback(self): pass\n    async def execute(self, statement): pass\n\ndef pause():\n    time.sleep(1)\n\ndef status():\n    return True\n\nasync def session(db: Session):\n    async with db.begin():\n        yield db\n",
+    "app/router.py": "from app.storage import Journal, Session, pause, status\n\nasync def handle(db: Session, log: Journal, statement):\n    await db.rollback()\n    await log.rollback()\n    await log.execute(statement)\n    await db.execute(statement)\n    pause()\n    status()\n"
+  },
+  "cases": [
+    {
+      "id": "sql-rollback",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 4,
+      "column": 11,
+      "role": "router",
+      "target": "sqlalchemy.ext.asyncio.AsyncSession.rollback",
+      "violation": true,
+      "reason": "The router rolls back the database session."
+    },
+    {
+      "id": "journal-rollback",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 5,
+      "column": 11,
+      "role": "router",
+      "target": "app.storage.Journal.rollback",
+      "violation": false,
+      "reason": "The journal has no transaction effect."
+    },
+    {
+      "id": "journal-execute",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 6,
+      "column": 11,
+      "role": "router",
+      "target": "app.storage.Journal.execute",
+      "violation": false,
+      "reason": "A local journal is outside the SQL boundary."
+    },
+    {
+      "id": "sql-execute",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 7,
+      "column": 11,
+      "role": "router",
+      "target": "sqlalchemy.ext.asyncio.AsyncSession.execute",
+      "violation": true,
+      "reason": "The router directly executes SQL."
+    },
+    {
+      "id": "indirect-sleep",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 8,
+      "column": 5,
+      "role": "router",
+      "target": "app.storage.pause",
+      "violation": true,
+      "reason": "The synchronous helper blocks the event loop."
+    },
+    {
+      "id": "local-read",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 9,
+      "column": 5,
+      "role": "router",
+      "target": "app.storage.status",
+      "violation": false,
+      "reason": "The synchronous helper returns a constant."
+    }
+  ]
+}

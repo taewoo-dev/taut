@@ -1,7 +1,7 @@
 # Detection scope, measurement, and adoption
 
-This document describes the detection and adoption changes released in 0.10.0 and 0.10.1.
-Configuration and report schemas remain v5; new report keys are additive.
+This page covers pytaut 0.11.0 and the measurement tools introduced in 0.10.0. Project configuration and check reports use v5. Git review has
+its own [report and gate](review.md).
 
 ## What a successful check establishes
 
@@ -21,16 +21,87 @@ Text output says "no policy violations within supported scope" on an empty succe
 counts are visible even in compact output; verbose output explains scope and lists advisory rules.
 Assurance failures and indeterminate enforced checks no longer produce a green success summary.
 
+## Calls needing review
+
+Run `taut check . --verbose` for up to 12 locations or use `--format json`
+for the complete `coverage.call_risks` list. Entries identify a rule and
+call site with one-based line and column numbers. One site can involve
+multiple rules. This list covers two kinds of evidence.
+
+- `rule_gap` identifies a rule decision that depends on uncertain evidence.
+  For example, a helper called in async code can be fully resolved while one
+  of its possible callees blocks. The helper then has `state=resolved` and
+  `reason=uncertain_effect`. An enforced gap can make a check incomplete.
+- `operation` flags a zero-argument `commit()` or `rollback()` on an
+  unverified receiver outside a configured transaction owner. These hints
+  respect the rule zone and have no effect on the ordinary check exit code.
+  A local variable can refer to a non-database object. Inspect the receiver
+  and supply a precise type when the contract supports it.
+
+`coverage.analysis.lexical_only_calls` is a subset of
+`coverage.analysis.calls.resolved`. It counts symbols bound under the
+enclosing function with no matching declared function or class. For example,
+a resolved parameter name can still lack the type needed to identify its
+`commit` method. This count is a lower bound on incomplete type evidence.
+Review and trend report it separately from unresolved symbols. Use
+[`--fail-on-new-call-risks`](review.md#growth-limits) to gate new cases.
+
+### Locate recurring gaps
+
+Run `uv run --locked python scripts/profile_call_gaps.py .` from a Taut checkout.
+Replace the final dot with the project directory and use `--config PATH` for a separate
+policy. The JSON contains counts only. The profiler groups each unresolved, dynamic,
+conditional, ambiguous or lexical-only call once by state and once by syntax.
+For example, `call_result_method` covers calls such as `make().run()`.
+Syntax describes where to look. It cannot establish the value at runtime.
+
+Check `complete` and `unmatched` before comparing equivalent project snapshots.
+`check_exit` preserves the underlying policy outcome. Findings alone allow a complete
+profile, while an incomplete check or a missing syntax match makes the profiler exit 2.
+A smaller gap count measures increased resolution coverage. Detection accuracy needs
+independently reviewed labels and safe controls.
+
 ## Supported improvements and remaining limits
 
-Receiver-value resolution models exact known constructors and selected HTTP/subprocess return
-contracts. An unknown function result no longer inherits the function's symbol as a fabricated
-type, and unawaited async HTTP calls are not treated as responses. Reassignment clears inferred
-types; control-flow joins retain a type only when all paths agree. Unmodeled factory results,
-arbitrary JSON values, and differently typed branches remain unresolved. These unresolved
-values must not be reported as proven safe. Known local catalog operations are distinguished
-from missing entries with `no_effects`; real request/process and blocking stream effects remain
-enforceable. Adapter identity 13 invalidates analysis cached with the old receiver inference.
+An unknown return value carries no implicit link to the factory's methods.
+Known HTTP and subprocess calls have explicit result types. An async HTTP call
+requires an await before the response methods can be resolved. The effect
+catalog distinguishes reviewed local operations (`no_effects`) from missing
+entries. Reading a streamed response body can still block.
+
+Taut follows constructor assignments, typed callable results, selected inherited
+methods and simple unannotated factory returns across modules. Inference requires
+a single final return after straight-line statements. It stops at recursive cycles
+and work limits. Competing overrides can yield multiple candidates. A method returning
+`Self` preserves a known receiver type. An `Any` or `object` annotation alone leaves
+method identity unknown.
+
+Supported SQLAlchemy statements and executed results have separate method sets.
+The resolver distinguishes synchronous from awaited driver calls. Path operations
+also depend on the types of both operands. A path expression joined with an unknown
+object can still have an unknown result.
+
+For an indirect ASYNC001 finding, the report describes a possible path to blocking
+I/O. When the search succeeds, `call_chain` and related source locations show the
+shortest supported path. Runtime flags, cached values and optional arguments can
+prevent execution on a particular request. A bounded search can omit a path without
+changing the policy decision or the finding fingerprint.
+
+
+The analyzer follows selected psycopg generic connections and cursors, literal
+`getattr` method lookups and unambiguous HTTP client construction in initializers.
+A default async session provider in an injectable dataclass field supplies a
+conditional candidate. Use a precise factory result type such as
+`Callable[[], AbstractAsyncContextManager[AsyncSession]]` when every provider
+satisfies that interface. Dynamic attribute names and arbitrary mutations
+can still leave the target unknown.
+
+For HTTPX async clients, entering and leaving the transport and calling
+`aclose()` are lifecycle operations. The default catalog assigns no request
+effect to these three exact methods. Projects with custom transports can add
+direct effects. Unknown client methods remain subject to `CAT001`.
+`SEC001` can follow one explicit import re-export of a cataloged function.
+Longer chains and wildcard imports can still lose evidence.
 
 Selected synchronous operations on `pathlib.Path`, `PosixPath`, `WindowsPath`, Requests sessions,
 and `builtins.open` now participate in the effect catalog. Exact known constructor chains such as
@@ -86,11 +157,124 @@ or full-application correctness.
 - Indeterminate safe cases are reported separately, rather than counted as true negatives.
 - Undefined ratios are JSON `null`, not a fabricated perfect score.
 
-The checked-in corpus is synthetic and hand-labeled during repository review. It intentionally
-contains known misses and safe controls. Small-corpus scores are regression evidence, not an
-estimate of real-world precision or recall. Preserve missed cases when changing the analyzer.
+The checked-in asynchronous I/O corpus is synthetic. Each named violation and
+safe control runs in the test suite. A change from a definite decision to an
+indeterminate outcome fails that test. Retain the evaluator output with the
+source revision and keep missed cases when updating the analyzer.
 
-Run the evaluator against the revision you intend to use and retain its JSON output\nwith that source revision. Results on selected synthetic cases are not estimates of\nreal-world detection accuracy.\n\n## Adopt rules incrementally
+To compare working changes against the last commit, run the same check used
+for pull requests with `HEAD` as the base.
+
+```sh
+(
+  set -eu
+  corpus=tests/fixtures/detection/async.json
+  baseline=$(mktemp)
+  trap 'rm -f "$baseline"' EXIT
+  git show "HEAD:$corpus" > "$baseline"
+  uv run --locked python scripts/evaluate_detection.py "$corpus" \
+    --baseline "$baseline" --require-clean
+)
+```
+
+`--baseline` requires the same corpus kind and preserves each prior case's
+ID, source, rule and label. Add cases under new IDs. Reviewer and reason
+text can change. `--require-clean` fails on any miss, false alarm or coverage
+gap for the target rule, even when the same case has a confirmed finding.
+An invalid baseline or analysis exits with code 2.
+
+## Measure calls in a project
+
+The [v2 example](../tests/fixtures/detection/project.json) pairs a violation
+with a safe control for each of TX001, BOUNDARY001 and ASYNC001. It embeds two
+Python modules and a strict policy. A [second project](../tests/fixtures/detection/receivers.json)
+checks stored transaction methods, generic database receivers and HTTP
+client fields against controls at exact locations. The
+[flow project](../tests/fixtures/detection/flow.json) pairs cross-module cases
+with controls so a similarly named method alone cannot earn credit.
+
+```sh
+uv run --locked --no-dev python scripts/evaluate_detection.py \
+  tests/fixtures/detection/project.json --require-clean
+uv run --locked --no-dev python scripts/evaluate_detection.py \
+  tests/fixtures/detection/receivers.json --require-clean
+uv run --locked --no-dev python scripts/evaluate_detection.py \
+  tests/fixtures/detection/flow.json --require-clean
+```
+
+For a local study, copy the example manifest, omit `files`, set `kind` to
+`reviewed_project` and record a reviewer. Label both violations and safe
+controls for every sampled rule before running Taut. Each case needs a
+unique ID, rule, project-relative path, one-based line and column at the
+start of the call, expected role, fully qualified call target, boolean
+`violation` and a reason. Columns count UTF-8 bytes. Each rule and location
+pair can appear once. Supported rules are built-in call rules and the call
+checks in BOUNDARY001, LOG001 and TEST002.
+
+```sh
+uv run --locked --no-dev python scripts/evaluate_detection.py labels.json \
+  --project /path/to/tree > first.json
+uv run --locked --no-dev python scripts/evaluate_detection.py labels.json \
+  --project /path/to/tree --baseline labels-before.json --baseline-report first.json
+```
+
+Keep a copy of the initial manifest as `labels-before.json`. Use
+`--config /absolute/path/to/taut.toml` on both runs to fix an external
+policy. Otherwise the evaluator uses the project's own policy. Analysis
+reads the tree without executing its Python sources or writing a project
+cache. Use trusted installed rule packs and providers.
+
+- A finding must match the rule and exact start position. A finding on one
+  line cannot satisfy another label. `unlabeled_findings` counts remaining
+  active findings for the sampled rules separately. Review those sites
+  before drawing conclusions about project-wide precision.
+- Missing sources, inactive rules or zones, a changed role, absent or ambiguous
+  calls, incorrect targets, suppressions and incomplete assurance prevent a
+  clean score. A missed violation stays in the recall denominator. Only a
+  finding or an engine-reported uncertainty counts toward positive flag rate.
+  Losing scope alone earns no credit.
+- `by_rule` reports counts, precision, recall, positive flag rate, the fraction
+  of labels with uncertainty and the fraction of all safe controls that
+  passed. Undefined rates are `null`. Keep the snapshot ID and policy and
+  decision digests with the report. Check `strict` and `assurance_complete`
+  before comparing results.
+- `--baseline` preserves prior labels and embedded files while allowing new
+  cases and files. `--baseline-report` exits 1 and lists case IDs when a
+  previously correct, certain result regresses. A better aggregate score
+  cannot offset a regression. Use `--require-clean` to reject existing
+  misses, false alarms and uncertainty too.
+
+## Reproduce receiver and review regressions
+
+```sh
+python -m pytest tests/integration/test_flow_reliability.py \
+  tests/integration/test_receiver_contracts.py \
+  tests/integration/test_receiver_path_updates.py \
+  tests/integration/test_combined_receiver_flows.py \
+  tests/unit/policy/test_mixed_call_coverage.py
+```
+
+- The first matrix pairs SQLAlchemy sessions with ordinary objects exposing
+  the same method names. It checks the resolved owner and source location for
+  11 paths and three operations, then compares six Git refactors.
+- Receiver contracts exercise edits, reversions, ambiguous receivers, and
+  persisted responses. Mixed candidates must retain uncertainty.
+- Path updates check direct calls and stored methods on imported context
+  managers, callable fields and properties. Each provider edit must produce
+  the same result in a resident session and a fresh analysis.
+- Twelve compound flows pair each violation with a safe object. Both sides
+  require a resolved symbol, so losing the entire call cannot pass a control.
+- Mixed-call checks combine uncertain and confirmed calls in both source orders.
+  Each confirmed finding must keep its identity and the uncertainty must stay visible.
+
+The matrices are regression tests. Developers saw the examples while fixing the
+analyzer. They cannot estimate production precision or recall. For a new project,
+freeze examples and expected outcomes before running the check. Review a sample
+of clean sites as well as reported sites, and record repeated uses of the same
+fixture or helper as a cluster. Counts of calls are not counts of independent
+incidents. See [session inference limits](reference.md#session-types-and-dependency-injection).
+
+## Adopt rules incrementally
 
 Keep `strict = true` and stage explicitly selected rules as advisory:
 

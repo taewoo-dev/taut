@@ -84,6 +84,7 @@ def test_status_rejects_insecure_mode_and_incompatible_version(
     )
     assert not compatible(incompatible_plugin, root)
     assert not compatible(msgspec.structs.replace(current, schema=2), root)
+    assert not compatible(msgspec.structs.replace(current, schema=STATUS_SCHEMA_VERSION - 1), root)
 
 
 def test_status_rejects_malformed_and_invalid_identity(

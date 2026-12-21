@@ -4,6 +4,8 @@ import os
 import signal
 import socket
 import stat
+import subprocess
+import sys
 import time
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +15,8 @@ from pathlib import Path
 import pytest
 from tests.utils.config import assurance_toml
 
-from taut.check_service import CheckRequest, CheckResult, run_check_request
+from taut.check_contracts import CheckOutput
+from taut.check_service import CheckRequest, run_check_request
 from taut.cli import main
 from taut.daemon_client import (
     DaemonError,
@@ -113,6 +116,32 @@ def test_daemon_lifecycle_and_exact_local_parity(daemon_project: tuple[Path, Che
 
 
 @pytest.mark.integration
+def test_cli_daemon_check_does_not_load_local_analysis(
+    daemon_project: tuple[Path, CheckRequest],
+) -> None:
+    root, request = daemon_project
+    expected = run_check_request(request)
+    start_daemon(root)
+    probe = """
+import sys
+from taut.cli_entry import main
+code = main()
+assert "taut.check_service" not in sys.modules
+assert "taut.policy.packs" not in sys.modules
+assert "taut.analysis.python.language_adapter" not in sys.modules
+raise SystemExit(code)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, "check", str(root), "--daemon", "required"],
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == expected.exit_code, result.stderr.decode()
+    assert result.stdout == expected.stdout
+    assert result.stderr == expected.stderr
+
+
+@pytest.mark.integration
 def test_restart_replaces_the_verified_instance(daemon_project: tuple[Path, CheckRequest]) -> None:
     root, _ = daemon_project
     first = start_daemon(root)
@@ -164,7 +193,7 @@ def test_concurrent_clients_are_serialized_with_deterministic_output(
     _, request = daemon_project
     check_daemon(request)
 
-    def check(_: int) -> CheckResult:
+    def check(_: int) -> CheckOutput:
         return check_daemon(request)
 
     with ThreadPoolExecutor(max_workers=6) as executor:
@@ -239,7 +268,7 @@ def test_cli_auto_falls_back_but_required_fails_clearly(
     def unavailable(_: CheckRequest) -> object:
         raise DaemonError("unavailable for test")
 
-    monkeypatch.setattr("taut.cli.check_daemon", unavailable)
+    monkeypatch.setattr("taut.cli_core.check_daemon", unavailable)
     assert main(["check", str(root), "--daemon", "auto", "--no-cache"]) == 0
     assert "no policy violations within supported scope" in capsys.readouterr().out
     assert main(["check", str(root), "--daemon", "required", "--no-cache"]) == 2

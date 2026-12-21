@@ -312,147 +312,8 @@ class EffectivePolicy:
             "max_lines_by_role": [
                 (role.value, maximum) for role, maximum in self.max_lines_by_role.items()
             ],
-            "boundaries": {
-                "entry_roles": sorted(role.value for role in self.boundaries.entry_roles),
-                "service_roles": sorted(role.value for role in self.boundaries.service_roles),
-                "contract_roles": sorted(role.value for role in self.boundaries.contract_roles),
-                "adapter_roles": sorted(role.value for role in self.boundaries.adapter_roles),
-                "query_roles": sorted(role.value for role in self.boundaries.query_roles),
-                "model_roles": sorted(role.value for role in self.boundaries.model_roles),
-                "bootstrap_roles": sorted(role.value for role in self.boundaries.bootstrap_roles),
-                "implementation_construction_roles": sorted(
-                    role.value for role in self.boundaries.implementation_construction_roles
-                ),
-                "scoped_construction_roles": sorted(
-                    role.value for role in self.boundaries.scoped_construction_roles
-                ),
-                "configuration_roles": sorted(
-                    role.value for role in self.boundaries.configuration_roles
-                ),
-                "dependency_registration_roles": sorted(
-                    role.value for role in self.boundaries.dependency_registration_roles
-                ),
-                "raw_query_roles": sorted(role.value for role in self.boundaries.raw_query_roles),
-                "external_modules": [item.value for item in self.boundaries.external_modules],
-                "database_modules": [item.value for item in self.boundaries.database_modules],
-                "transport_modules": [item.value for item in self.boundaries.transport_modules],
-                "contract_forbidden_modules": [
-                    item.value for item in self.boundaries.contract_forbidden_modules
-                ],
-                "adapter_forbidden_modules": [
-                    item.value for item in self.boundaries.adapter_forbidden_modules
-                ],
-                "adapter_forbidden_calls": [
-                    item.value for item in self.boundaries.adapter_forbidden_calls
-                ],
-                "database_statement_calls": [
-                    item.value for item in self.boundaries.database_statement_calls
-                ],
-                "transport_exception_calls": [
-                    item.value for item in self.boundaries.transport_exception_calls
-                ],
-                "dependency_injection_calls": [
-                    item.value for item in self.boundaries.dependency_injection_calls
-                ],
-                "external_client_constructors": [
-                    item.value for item in self.boundaries.external_client_constructors
-                ],
-                "adapter_implementation_symbols": sorted(
-                    item.value for item in self.boundaries.adapter_implementation_symbols
-                ),
-                "adapter_implementation_suffixes": list(
-                    self.boundaries.adapter_implementation_suffixes
-                ),
-                "settings_constructors": [
-                    item.value for item in self.boundaries.settings_constructors
-                ],
-                "session_type_symbols": [
-                    item.value for item in self.boundaries.session_type_symbols
-                ],
-                "raw_sql_calls": [item.value for item in self.boundaries.raw_sql_calls],
-                "raw_query_wrappers": sorted(
-                    item.value for item in self.boundaries.raw_query_wrappers
-                ),
-                "schema_sql_roles": sorted(role.value for role in self.boundaries.schema_sql_roles),
-                "schema_sql_argument_names": list(self.boundaries.schema_sql_argument_names),
-                "schema_sql_parent_calls": [
-                    item.value for item in self.boundaries.schema_sql_parent_calls
-                ],
-                "raw_sql_execution_methods": list(self.boundaries.raw_sql_execution_methods),
-                "database_owner_names": list(self.boundaries.database_owner_names),
-                "database_primitive_methods": list(self.boundaries.database_primitive_methods),
-                "query_write_method_prefixes": list(self.boundaries.query_write_method_prefixes),
-                "http_timeout_calls": [item.value for item in self.boundaries.http_timeout_calls],
-                "logged_external_calls": [
-                    item.value for item in self.boundaries.logged_external_calls
-                ],
-                "external_call_wrappers": sorted(
-                    item.value for item in self.boundaries.external_call_wrappers
-                ),
-                "entry_allowed_kinds": [
-                    (role.value, sorted(kinds))
-                    for role, kinds in self.boundaries.entry_allowed_kinds.items()
-                ],
-            },
-            "code_conventions": {
-                "dto_roles": sorted(role.value for role in self.code.dto_roles),
-                "schema_roles": sorted(role.value for role in self.code.schema_roles),
-                "router_roles": sorted(role.value for role in self.code.router_roles),
-                "service_roles": sorted(role.value for role in self.code.service_roles),
-                "model_roles": sorted(role.value for role in self.code.model_roles),
-                "snapshot_roles": sorted(role.value for role in self.code.snapshot_roles),
-                "request_config_symbols": sorted(
-                    symbol.value for symbol in self.code.request_config_symbols
-                ),
-                "response_config_symbols": sorted(
-                    symbol.value for symbol in self.code.response_config_symbols
-                ),
-                "shared_enum_modules": [item.value for item in self.code.shared_enum_modules],
-                "uppercase_enum_exceptions": sorted(
-                    symbol.value for symbol in self.code.uppercase_enum_exceptions
-                ),
-                "non_str_enum_exceptions": sorted(
-                    symbol.value for symbol in self.code.non_str_enum_exceptions
-                ),
-                "native_enum_false_exceptions": sorted(
-                    symbol.value for symbol in self.code.native_enum_false_exceptions
-                ),
-                "native_enum_no_constraint_exceptions": sorted(
-                    symbol.value for symbol in self.code.native_enum_no_constraint_exceptions
-                ),
-                "generic_schema_bases": sorted(
-                    symbol.value for symbol in self.code.generic_schema_bases
-                ),
-                "forbidden_runtime_calls": list(self.code.forbidden_runtime_calls),
-                "exception_base_symbols": sorted(
-                    symbol.value for symbol in self.code.exception_base_symbols
-                ),
-                "abstract_exception_symbols": sorted(
-                    symbol.value for symbol in self.code.abstract_exception_symbols
-                ),
-                "error_code_enum_symbols": sorted(
-                    symbol.value for symbol in self.code.error_code_enum_symbols
-                ),
-                "reserved_error_code_symbols": sorted(
-                    symbol.value for symbol in self.code.reserved_error_code_symbols
-                ),
-                "dto_base_symbols": sorted(symbol.value for symbol in self.code.dto_base_symbols),
-                "response_mapper_name": self.code.response_mapper_name,
-                "exception_code_argument_names": list(self.code.exception_code_argument_names),
-                "exception_code_field_names": list(self.code.exception_code_field_names),
-                "dto_name_suffixes": list(self.code.dto_name_suffixes),
-                "test_root_paths": [path.value for path in self.code.test_root_paths],
-                "raw_test_http_calls": [symbol.value for symbol in self.code.raw_test_http_calls],
-                "raw_test_http_client_constructors": [
-                    symbol.value for symbol in self.code.raw_test_http_client_constructors
-                ],
-                "test_http_fixture_roles": sorted(
-                    role.value for role in self.code.test_http_fixture_roles
-                ),
-                "test_http_fixture_symbols": sorted(
-                    symbol.value for symbol in self.code.test_http_fixture_symbols
-                ),
-            },
+            "boundaries": self._boundary_payload(),
+            "code_conventions": self._convention_payload(),
             "security": {
                 "allowed_roles": [
                     (effect.value, sorted(role.value for role in roles))
@@ -460,4 +321,145 @@ class EffectivePolicy:
                 ],
                 "risky_symbol_prefixes": list(self.security.risky_symbol_prefixes),
             },
+        }
+
+    def _boundary_payload(self) -> dict[str, object]:
+        return {
+            "entry_roles": sorted(role.value for role in self.boundaries.entry_roles),
+            "service_roles": sorted(role.value for role in self.boundaries.service_roles),
+            "contract_roles": sorted(role.value for role in self.boundaries.contract_roles),
+            "adapter_roles": sorted(role.value for role in self.boundaries.adapter_roles),
+            "query_roles": sorted(role.value for role in self.boundaries.query_roles),
+            "model_roles": sorted(role.value for role in self.boundaries.model_roles),
+            "bootstrap_roles": sorted(role.value for role in self.boundaries.bootstrap_roles),
+            "implementation_construction_roles": sorted(
+                role.value for role in self.boundaries.implementation_construction_roles
+            ),
+            "scoped_construction_roles": sorted(
+                role.value for role in self.boundaries.scoped_construction_roles
+            ),
+            "configuration_roles": sorted(
+                role.value for role in self.boundaries.configuration_roles
+            ),
+            "dependency_registration_roles": sorted(
+                role.value for role in self.boundaries.dependency_registration_roles
+            ),
+            "raw_query_roles": sorted(role.value for role in self.boundaries.raw_query_roles),
+            "external_modules": [item.value for item in self.boundaries.external_modules],
+            "database_modules": [item.value for item in self.boundaries.database_modules],
+            "transport_modules": [item.value for item in self.boundaries.transport_modules],
+            "contract_forbidden_modules": [
+                item.value for item in self.boundaries.contract_forbidden_modules
+            ],
+            "adapter_forbidden_modules": [
+                item.value for item in self.boundaries.adapter_forbidden_modules
+            ],
+            "adapter_forbidden_calls": [
+                item.value for item in self.boundaries.adapter_forbidden_calls
+            ],
+            "database_statement_calls": [
+                item.value for item in self.boundaries.database_statement_calls
+            ],
+            "transport_exception_calls": [
+                item.value for item in self.boundaries.transport_exception_calls
+            ],
+            "dependency_injection_calls": [
+                item.value for item in self.boundaries.dependency_injection_calls
+            ],
+            "external_client_constructors": [
+                item.value for item in self.boundaries.external_client_constructors
+            ],
+            "adapter_implementation_symbols": sorted(
+                item.value for item in self.boundaries.adapter_implementation_symbols
+            ),
+            "adapter_implementation_suffixes": list(
+                self.boundaries.adapter_implementation_suffixes
+            ),
+            "settings_constructors": [item.value for item in self.boundaries.settings_constructors],
+            "session_type_symbols": [item.value for item in self.boundaries.session_type_symbols],
+            "raw_sql_calls": [item.value for item in self.boundaries.raw_sql_calls],
+            "raw_query_wrappers": sorted(item.value for item in self.boundaries.raw_query_wrappers),
+            "schema_sql_roles": sorted(role.value for role in self.boundaries.schema_sql_roles),
+            "schema_sql_argument_names": list(self.boundaries.schema_sql_argument_names),
+            "schema_sql_parent_calls": [
+                item.value for item in self.boundaries.schema_sql_parent_calls
+            ],
+            "raw_sql_execution_methods": list(self.boundaries.raw_sql_execution_methods),
+            "database_owner_names": list(self.boundaries.database_owner_names),
+            "database_primitive_methods": list(self.boundaries.database_primitive_methods),
+            "query_write_method_prefixes": list(self.boundaries.query_write_method_prefixes),
+            "http_timeout_calls": [item.value for item in self.boundaries.http_timeout_calls],
+            "logged_external_calls": [item.value for item in self.boundaries.logged_external_calls],
+            "external_call_wrappers": sorted(
+                item.value for item in self.boundaries.external_call_wrappers
+            ),
+            "entry_allowed_kinds": [
+                (role.value, sorted(kinds))
+                for role, kinds in self.boundaries.entry_allowed_kinds.items()
+            ],
+        }
+
+    def _convention_payload(self) -> dict[str, object]:
+        return {
+            "dto_roles": sorted(role.value for role in self.code.dto_roles),
+            "schema_roles": sorted(role.value for role in self.code.schema_roles),
+            "router_roles": sorted(role.value for role in self.code.router_roles),
+            "service_roles": sorted(role.value for role in self.code.service_roles),
+            "model_roles": sorted(role.value for role in self.code.model_roles),
+            "snapshot_roles": sorted(role.value for role in self.code.snapshot_roles),
+            "request_config_symbols": sorted(
+                symbol.value for symbol in self.code.request_config_symbols
+            ),
+            "response_config_symbols": sorted(
+                symbol.value for symbol in self.code.response_config_symbols
+            ),
+            "shared_enum_modules": [item.value for item in self.code.shared_enum_modules],
+            "uppercase_enum_exceptions": sorted(
+                symbol.value for symbol in self.code.uppercase_enum_exceptions
+            ),
+            "non_str_enum_exceptions": sorted(
+                symbol.value for symbol in self.code.non_str_enum_exceptions
+            ),
+            "native_enum_false_exceptions": sorted(
+                symbol.value for symbol in self.code.native_enum_false_exceptions
+            ),
+            "native_enum_no_constraint_exceptions": sorted(
+                symbol.value for symbol in self.code.native_enum_no_constraint_exceptions
+            ),
+            "generic_schema_bases": sorted(
+                symbol.value for symbol in self.code.generic_schema_bases
+            ),
+            "forbidden_runtime_calls": list(self.code.forbidden_runtime_calls),
+            "exception_base_symbols": sorted(
+                symbol.value for symbol in self.code.exception_base_symbols
+            ),
+            "abstract_exception_symbols": sorted(
+                symbol.value for symbol in self.code.abstract_exception_symbols
+            ),
+            "error_code_enum_symbols": sorted(
+                symbol.value for symbol in self.code.error_code_enum_symbols
+            ),
+            "reserved_error_code_symbols": sorted(
+                symbol.value for symbol in self.code.reserved_error_code_symbols
+            ),
+            "dto_base_symbols": sorted(symbol.value for symbol in self.code.dto_base_symbols),
+            "response_mapper_name": self.code.response_mapper_name,
+            "exception_code_argument_names": list(self.code.exception_code_argument_names),
+            "exception_code_field_names": list(self.code.exception_code_field_names),
+            "dto_name_suffixes": list(self.code.dto_name_suffixes),
+            "test_fixture_allowed_roles": {
+                role.value: sorted(item.value for item in allowed)
+                for role, allowed in self.code.test_fixture_allowed_roles.items()
+            },
+            "test_root_paths": [path.value for path in self.code.test_root_paths],
+            "raw_test_http_calls": [symbol.value for symbol in self.code.raw_test_http_calls],
+            "raw_test_http_client_constructors": [
+                symbol.value for symbol in self.code.raw_test_http_client_constructors
+            ],
+            "test_http_fixture_roles": sorted(
+                role.value for role in self.code.test_http_fixture_roles
+            ),
+            "test_http_fixture_symbols": sorted(
+                symbol.value for symbol in self.code.test_http_fixture_symbols
+            ),
         }

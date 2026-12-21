@@ -21,7 +21,7 @@ from taut.policy.rules.helpers import (
 
 RULE_ID = RuleId("TX001")
 ATOMICITY_RULE_ID = RuleId("TX003")
-RULE_VERSION = 4
+RULE_VERSION = 5
 TRANSACTION_EFFECTS = frozenset({Effect.TX_COMMIT, Effect.TX_ROLLBACK})
 
 

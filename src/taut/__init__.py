@@ -1,5 +1,5 @@
 """Deterministic policy checks for Python backend architecture."""
 
-__all__ = ["__version__"]
+from taut.domain.version import ENGINE_VERSION as __version__
 
-__version__ = "0.10.1"
+__all__ = ["__version__"]

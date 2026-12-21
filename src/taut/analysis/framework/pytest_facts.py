@@ -7,7 +7,7 @@ from taut.domain.ids import ModuleId, SymbolId
 from taut.domain.provenance import Provenance
 
 PYTEST_PROVIDER_ID = "taut.pytest"
-PYTEST_PROVIDER_VERSION = "1"
+PYTEST_PROVIDER_VERSION = "3"
 PYTEST_FIXTURES = "taut.pytest.fixtures@1"
 
 
@@ -20,6 +20,10 @@ class PytestFixtureFact:
     confidence: ResolutionState
     provenance: Provenance
 
+    fixture_name: str | None = None
+    autouse: bool = False
+    dynamic_options: bool = False
+
     @property
     def name(self) -> str:
-        return self.function.name
+        return self.fixture_name or self.function.name

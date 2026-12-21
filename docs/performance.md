@@ -74,3 +74,76 @@ Existing checked-in representative fixtures remain under
 `tests/fixtures/providers/fastapi` and `tests/fixtures/providers/sqlalchemy`;
 the generated mixed fixture supplements them without touching external repos.
 `scripts/test.sh` remains the full static/test/build verification entrypoint.
+
+## Repeated checks on larger projects
+
+The installed `taut` command and `python -m taut.cli` use the same console
+entry point. A single explicit `--daemon required` or `--daemon=required` on
+`check` keeps the local analyzer out of the client process. A daemon failure
+then stops the check. Daemon management, top-level help and version queries
+also use this lightweight path.
+
+For interactive use, `taut check . --daemon auto` loads the analyzer at startup
+so a failed daemon request can fall back to local execution. The default
+`--daemon never`, repeated or abbreviated daemon flags and the in-process
+`taut.cli.main(argv)` API also load the full application.
+
+To compare two revisions, use the same Python environment, script and fixture
+checkout for both. Include the test-layer example and its policy in the fixture
+checkout. Run these commands from the checkout containing this benchmark with
+`BASE` set to the other checkout and the project's virtual environment active.
+
+```sh
+for workload in self api pytest; do
+  PYTHONPATH="$BASE/src" python scripts/benchmark_scaling.py "$workload" --checkout . > "before-$workload.json"
+  PYTHONPATH="$PWD/src" python scripts/benchmark_scaling.py "$workload" --checkout . > "after-$workload.json"
+done
+```
+
+The benchmark creates a temporary project and uses an in-process
+`ResidentCheckSession`. Each of five repetitions starts a new session, performs an
+initial check, repeats it unchanged, introduces a violation and then reverts it.
+Timing includes source discovery, analysis, policy evaluation, assurance and JSON
+rendering. It excludes fixture writes, interpreter startup, daemon transport and
+the two independent full checks used for comparison. The OS file cache may be warm.
+
+- `self` copies Taut's own Python sources and project configuration. The edit makes
+  a shared domain module import the policy layer.
+- `api` generates 500 FastAPI router and Pydantic schema pairs. A new router-to-router
+  import violates `ARCH001`. The fixture also produces advisory diagnostics.
+- `pytest` adds 500 unit test files with eight tests each to the test-layer example.
+  Each file has its own fixture with the same name. An added test requests a
+  disallowed database fixture and triggers `TEST003`.
+
+Use `--size` to vary the number of generated files or pairs and `--repeats` to
+collect more samples. Each timed result must match the fresh stdout, stderr and
+exit code byte-for-byte. Compare `json_sha256` for exact JSON parity across engines.
+When a deliberate rule contract change alters `decision_digest`, `result_sha256`
+also compares the parsed JSON with only that field removed. Review any differences
+before interpreting latency. These workloads measure supported static checks and
+do not predict latency on a different codebase or hardware.
+
+### Local comparison
+
+These are medians in milliseconds from five sessions per engine on one arm64
+Mac running CPython 3.14.0. Both engines analyzed identical inputs. The baseline
+was the working tree before these optimizations, including the pending pytest
+fixture rules. The self-check used a frozen copy of that tree.
+
+| Workload | Initial | Unchanged | Violation added | Reverted |
+|---|---:|---:|---:|---:|
+| Taut, 192 modules | 1,754 → 1,428 | 50 → 32 | 600 → 356 | 564 → 418 |
+| Generated API, 1,000 modules | 2,223 → 826 | 120 → 76 | 266 → 166 | 246 → 166 |
+| Generated tests, 508 modules | 4,585 → 438 | 59 → 27 | 4,302 → 115 | 4,170 → 103 |
+
+The fresh reports for these three workloads matched across revisions except for
+`decision_digest`, which includes rule invalidation settings. Separate regression
+tests cover edits where earlier incremental checks missed a violation.
+
+An earlier measurement on the small architecture demo recorded a median of
+176 → 70 ms across nine paired CLI launches against running daemons. A disk
+report cache hit took 173 → 176 ms. Those figures include subprocess startup
+and predate the current console entry point. Measure the installed version
+with the intended daemon mode before using them as a latency estimate.
+Report lookup checks the project inventory and extension environment before
+accepting a cache hit.

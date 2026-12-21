@@ -176,3 +176,30 @@ def test_optional_import_does_not_claim_a_canonical_re_export() -> None:
     model = SnapshotSemanticModel(analyze(facade, origin))
 
     assert model.canonical_symbol(SymbolId("app.facade.Status")) == SymbolId("app.facade.Status")
+
+
+def test_deep_re_exports_and_cycle_keep_concrete_witness_without_recursion() -> None:
+    count = 1500
+    sources = [
+        make_source(f"app/m{i:04}.py", f"from app.m{i + 1:04} import Value")
+        for i in range(count - 1)
+    ]
+    last = make_source(f"app/m{count - 1:04}.py", "import app.m0000\nclass Value: pass")
+    project = analyze(*sources, last).project
+    assert len(project.canonical_symbols) == count - 1
+    assert project.canonical_symbols[SymbolId("app.m0000.Value")] == SymbolId("app.m1499.Value")
+    (cycle,) = project.cycles
+    assert cycle.modules == tuple(ModuleId(f"app.m{i:04}") for i in range(count))
+    assert cycle.edges[-1].target == ModuleId("app.m0000")
+
+
+def test_cycle_witness_backtracks_and_ignores_outgoing_edges() -> None:
+    project = analyze(
+        make_source("app/a.py", "import app.b"),
+        make_source("app/b.py", "import app.c, app.d"),
+        make_source("app/c.py", "import app.b, app.external"),
+        make_source("app/d.py", "import app.a"),
+        make_source("app/external.py", "pass"),
+    ).project
+    (cycle,) = project.cycles
+    assert cycle.modules == (ModuleId("app.a"), ModuleId("app.b"), ModuleId("app.d"))

@@ -5,8 +5,11 @@ import ast
 from dataclasses import replace
 from typing import Any, Protocol
 
-from taut.analysis.contracts import SourceInput
+from taut.analysis.contracts import SourceInput, TypeTarget
 from taut.analysis.python.expression_summary import ExpressionSummarizer
+from taut.analysis.python.receiver_flow import ReceiverFlow
+from taut.analysis.python.scope_flow import join_types
+from taut.analysis.python.type_annotations import TYPE_ALIAS
 from taut.domain.facts import (
     BindingFact,
     ExpressionSummary,
@@ -35,11 +38,14 @@ class _BindingHost(Protocol):
     functions: list[FunctionFact]
     function_symbols: set[SymbolId]
     class_symbols: set[SymbolId]
-    types: dict[SymbolId | None, dict[str, SymbolId]]
-    _expression_summary: Any
+    _assignment_types: dict[ast.Name, tuple[TypeTarget | None, TypeTarget | None]]
+    _assignment_methods: dict[ast.Name, TypeTarget]
+    _typed_members: dict[ast.AST, TypeTarget]
+    _values: ReceiverFlow
     _reference_binding_ids: dict[FactId, FactId | None]
     _reference_candidate_binding_ids: dict[FactId, tuple[FactId, ...]]
 
+    def _expression_summary(self, node: ast.AST) -> ExpressionSummary: ...
     def _add_field(
         self,
         name: str,
@@ -49,33 +55,76 @@ class _BindingHost(Protocol):
         is_annotated: bool,
     ) -> None: ...
 
-    def _declare_assignment(self, name: str, binding_id: FactId | None = None) -> None: ...
+    def _declare_assignment(
+        self,
+        name: str,
+        binding_id: FactId | None = None,
+        value_type: TypeTarget | None = None,
+        alias_target: TypeTarget | None = None,
+        bound_method: TypeTarget | None = None,
+    ) -> None: ...
+    def _record_member(self, node: ast.AST, fact_id: FactId) -> None: ...
+    def _value_type(self, node: ast.AST) -> TypeTarget | None: ...
+    def _literal_member(self, node: ast.Call) -> TypeTarget | None: ...
+    def _implicit_alias(self, node: ast.expr) -> TypeTarget | None: ...
     def _declare(self, name: str, symbol: SymbolId, binding_id: FactId | None = None) -> None: ...
     def _resolved_binding_ids(self, node: ast.AST) -> tuple[FactId, ...]: ...
     def _binding_scope(self, name: str) -> SymbolId | None: ...
     def _child_symbol(self, scope: SymbolId | None, name: str) -> SymbolId: ...
-    def _next_fact_id(self, kind: FactKind, normalized_subject: str) -> FactId: ...
+    def _next_fact_id(self, kind: FactKind, subject: str) -> FactId: ...
     def _location(self, node: ast.AST) -> SourceRange: ...
     def _provenance(self, node: ast.AST) -> Provenance: ...
     def _syntax_context(self) -> SyntaxContext: ...
     def _resolve(self, node: ast.AST) -> SymbolRef: ...
-    def _annotation_symbol(self, node: ast.expr | None) -> SymbolId | None: ...
-    def _value_type(self, node: ast.AST) -> SymbolId | None: ...
-    def _prepare_flow_write(self, scope: SymbolId | None) -> None: ...
+    def _unpack_values(self, target: ast.expr, value: ast.expr) -> None: ...
+    def _remember_alias(self, target: ast.Name, expression: ast.expr) -> None: ...
+    def _annotation_type(self, node: ast.expr | None) -> TypeTarget | None: ...
     def generic_visit(self, node: ast.AST) -> Any: ...
     def _visit_lambda_scope(self, node: ast.Lambda) -> None: ...
     def _visit_comprehension_scope(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
     ) -> None: ...
-    def _mark_target(self, target: ast.AST, kind: BindingKind) -> None: ...
     def _record_binding(self, name: str, node: ast.AST, kind: BindingKind) -> None: ...
     def visit(self, node: ast.AST) -> Any: ...
 
 
+def _stored_method(host: _BindingHost, value: ast.expr) -> TypeTarget | None:
+    if isinstance(value, ast.Call):
+        return host._literal_member(value)
+    if isinstance(value, ast.IfExp):
+        return join_types([_stored_method(host, value.body), _stored_method(host, value.orelse)])
+    if isinstance(value, (ast.Name, ast.Attribute)):
+        ref = host._resolve(value)
+        if value in host._typed_members:
+            return ref.symbol or ref.candidates or None
+    return None
+
+
+def _unpack_methods(host: _BindingHost, target: ast.expr, value: ast.expr) -> None:
+    if isinstance(target, ast.Name):
+        if (method := _stored_method(host, value)) is not None:
+            host._assignment_methods[target] = method
+    elif (
+        isinstance(target, (ast.List, ast.Tuple))
+        and isinstance(value, (ast.List, ast.Tuple))
+        and len(target.elts) == len(value.elts)
+        and not any(isinstance(item, ast.Starred) for item in (*target.elts, *value.elts))
+    ):
+        for child, expression in zip(target.elts, value.elts, strict=True):
+            _unpack_methods(host, child, expression)
+
+
 class PythonBindingFormsMixin:
     def visit_AnnAssign(self: _BindingHost, node: ast.AnnAssign) -> None:
-        annotation = self._annotation_symbol(node.annotation)
         if isinstance(node.target, ast.Name):
+            annotation = self._annotation_type(node.annotation)
+            if isinstance(annotation, SymbolId) and annotation.value in TYPE_ALIAS:
+                self._assignment_types[node.target] = None, self._annotation_type(node.value)
+            else:
+                if annotation is not None:
+                    self._assignment_types[node.target] = annotation, None
+                if node.value is not None:
+                    _unpack_methods(self, node.target, node.value)
             self._add_field(
                 node.target.id,
                 node,
@@ -84,10 +133,13 @@ class PythonBindingFormsMixin:
                 True,
             )
         self.generic_visit(node)
-        if isinstance(node.target, ast.Name) and annotation is not None:
-            scope = self._binding_scope(node.target.id)
-            self._prepare_flow_write(scope)
-            self.types[scope][node.target.id] = annotation
+        if (
+            isinstance(node.target, ast.Name)
+            and node.value is not None
+            and isinstance((target := self._annotation_type(node.annotation)), SymbolId)
+            and target.value in TYPE_ALIAS
+        ):
+            self._remember_alias(node.target, node.value)
 
     def visit_Assign(self: _BindingHost, node: ast.Assign) -> None:
         for target in node.targets:
@@ -95,14 +147,31 @@ class PythonBindingFormsMixin:
                 self._add_field(target.id, node, None, self._expression_summary(node.value), False)
         self.visit(node.value)
         inferred = self._value_type(node.value)
+        # A stored method can also have a broad annotation such as Callable.
+        # Copy the captured member through name aliases independently of it.
+        if inferred is None or isinstance(node.value, (ast.Name, ast.List, ast.Tuple)):
+            for target in node.targets:
+                _unpack_methods(self, target, node.value)
+        alias = (
+            self._implicit_alias(node.value)
+            if inferred is None and node.value not in self._typed_members
+            else None
+        )
         for target in node.targets:
+            if isinstance(target, (ast.List, ast.Tuple)):
+                self._unpack_values(target, node.value)
+            if isinstance(target, ast.Name) and (inferred is not None or alias is not None):
+                self._assignment_types[target] = inferred, alias
             self.visit(target)
-            if isinstance(target, ast.Name) and inferred is not None:
-                scope = self._binding_scope(target.id)
-                self._prepare_flow_write(scope)
-                self.types[scope][target.id] = inferred
             if isinstance(target, ast.Name) and isinstance(node.value, ast.Lambda):
                 self._declare(target.id, self.node_scopes[node.value])
+
+    def visit_TypeAlias(self: _BindingHost, node: ast.TypeAlias) -> None:
+        if not node.type_params:
+            self._assignment_types[node.name] = None, self._annotation_type(node.value)
+        self.generic_visit(node)
+        if not node.type_params:
+            self._remember_alias(node.name, node.value)
 
     def _add_field(
         self: _BindingHost,
@@ -130,29 +199,6 @@ class PythonBindingFormsMixin:
                 context=self._syntax_context(),
             )
         )
-
-    def _index_binding_targets(self: _BindingHost, tree: ast.Module) -> None:
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
-                for target in targets:
-                    self._mark_target(target, BindingKind.ASSIGNMENT)
-            elif isinstance(node, (ast.For, ast.AsyncFor)):
-                self._mark_target(node.target, BindingKind.LOOP)
-            elif isinstance(node, (ast.With, ast.AsyncWith)):
-                for item in node.items:
-                    if item.optional_vars is not None:
-                        self._mark_target(item.optional_vars, BindingKind.WITH_ITEM)
-            elif isinstance(node, ast.NamedExpr):
-                self._mark_target(node.target, BindingKind.WALRUS)
-            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                for generator in node.generators:
-                    self._mark_target(generator.target, BindingKind.COMPREHENSION)
-
-    def _mark_target(self: _BindingHost, target: ast.AST, kind: BindingKind) -> None:
-        for child in ast.walk(target):
-            if isinstance(child, ast.Name):
-                self._binding_targets[child] = kind
 
     def _record_binding(self: _BindingHost, name: str, node: ast.AST, kind: BindingKind) -> None:
         binding_id = self._next_fact_id(FactKind.FIELD, f"binding:{kind}:{name}")
@@ -199,10 +245,17 @@ class PythonBindingFormsMixin:
                 candidate_binding_ids[0] if len(candidate_binding_ids) == 1 else None
             )
             self._reference_candidate_binding_ids[reference_id] = candidate_binding_ids
+            if node in self._typed_members or (
+                len(candidate_binding_ids) == 1 and candidate_binding_ids[0] in self._values.paths
+            ):
+                self._record_member(node, reference_id)
         elif isinstance(node.ctx, (ast.Store, ast.Del)):
             kind = self._binding_targets.get(node, BindingKind.ASSIGNMENT)
             binding_id = self._next_fact_id(FactKind.FIELD, f"binding:{kind}:{node.id}")
-            self._declare_assignment(node.id, binding_id)
+            value_type, alias = self._assignment_types.get(node, (None, None))
+            self._declare_assignment(
+                node.id, binding_id, value_type, alias, self._assignment_methods.get(node)
+            )
             scope = self._binding_scope(node.id)
             symbol = self._child_symbol(scope, node.id)
             self.binding_facts.append(

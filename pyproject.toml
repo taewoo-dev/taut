@@ -1,6 +1,6 @@
 [project]
 name = "pytaut"
-version = "0.10.1"
+version = "0.11.0"
 description = "Deterministic architecture policy checks for Python backends"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -32,7 +32,7 @@ Issues = "https://github.com/taewoo-dev/taut/issues"
 Repository = "https://github.com/taewoo-dev/taut"
 
 [project.scripts]
-taut = "taut.cli:main"
+taut = "taut.cli_entry:main"
 
 [dependency-groups]
 dev = [
@@ -103,12 +103,14 @@ typeCheckingMode = "strict"
 [tool.taut]
 schema_version = 5
 packs = ["taut.backend"]
-providers = ["taut.python-core"]
+providers = ["taut.python-core", "taut.pytest"]
 strict = true
-include = ["src/*.py", "src/**/*.py"]
-source_roots = ["src"]
+include = ["src/*.py", "src/**/*.py", "examples/test-layers/**/*.py"]
+source_roots = ["src", "examples/test-layers"]
 
 [tool.taut.roles]
+example = ["examples/test-layers/app/*.py"]
+example_test = ["examples/test-layers/tests/*.py", "examples/test-layers/tests/**/*.py"]
 domain = ["src/taut/domain/*.py", "src/taut/domain/**/*.py"]
 analysis = ["src/taut/analysis/*.py", "src/taut/analysis/**/*.py"]
 configuration = [
@@ -126,6 +128,7 @@ loading = ["src/taut/loading/*.py", "src/taut/loading/**/*.py"]
 reporting = ["src/taut/reporting/*.py", "src/taut/reporting/**/*.py"]
 composition = [
   "src/taut/__init__.py",
+  "src/taut/check_contracts.py",
   "src/taut/check_runtime.py",
   "src/taut/check_service.py",
   "src/taut/assurance.py",
@@ -133,6 +136,10 @@ composition = [
   "src/taut/assurance_roles.py",
   "src/taut/assurance_symbols.py",
   "src/taut/cli.py",
+  "src/taut/cli_core.py",
+  "src/taut/cli_entry.py",
+  "src/taut/cli_local.py",
+  "src/taut/review/*.py",
   "src/taut/cli_configuration.py",
   "src/taut/cli_assurance.py",
   "src/taut/cli_workspace.py",
@@ -156,7 +163,19 @@ composition = [
 ]
 bootstrap = { include = ["src/taut/daemon_state.py"], priority = 10 }
 
+[tool.taut.zones]
+test = ["examples/test-layers/tests/**"]
+
+[tool.taut.rule_zones]
+ARCH001 = ["prod", "test"]
+ARCH002 = ["prod", "test"]
+
+[tool.taut.code_conventions]
+test_root_paths = ["tests", "examples/test-layers/tests", "examples/test-layers/tests/api"]
+
 [tool.taut.allow]
+example = ["example"]
+example_test = ["example", "example_test"]
 domain = ["domain"]
 analysis = ["domain", "analysis"]
 configuration = ["domain", "configuration"]
@@ -231,7 +250,7 @@ database = "absent"
 transaction = "absent"
 external_calls = "absent"
 security = "required"
-tests = "absent"
+tests = "required"
 migrations = "absent"
 scripts = "absent"
 

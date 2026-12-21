@@ -16,7 +16,7 @@ import msgspec
 
 from taut import __version__
 from taut.daemon_protocol import PROTOCOL_VERSION, STATUS_SCHEMA_VERSION
-from taut.policy.packs import plugin_environment_digest
+from taut.policy.plugin_environment import plugin_environment_digest
 
 
 class DaemonStatus(msgspec.Struct, forbid_unknown_fields=True, frozen=True):

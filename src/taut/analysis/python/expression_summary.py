@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable
+from dataclasses import replace
 
 from taut.analysis.python.resolver_primitives import written_name
 from taut.domain.facts import (
@@ -16,6 +17,7 @@ from taut.domain.location import SourceRange
 
 type Resolve = Callable[[ast.AST], SymbolRef]
 type Write = Callable[[ast.AST], str]
+type Symbols = Callable[[ast.AST], tuple[SymbolId, ...]]
 
 
 class ExpressionSummarizer:
@@ -24,10 +26,14 @@ class ExpressionSummarizer:
         resolve: Resolve,
         write: Write = written_name,
         location: Callable[[ast.AST], SourceRange] | None = None,
+        annotation_type: Callable[[ast.expr], SymbolId | None] | None = None,
+        branch_symbols: Callable[[ast.IfExp, Symbols], tuple[SymbolId, ...]] | None = None,
     ) -> None:
+        self._branch_symbols = branch_symbols
         self._resolve = resolve
         self._write = write
         self._location = location
+        self._annotation_type = annotation_type
         self._expressions: dict[ast.AST, ExpressionSummary] = {}
         self._arguments: dict[ast.Call, tuple[CallArgument, ...]] = {}
         self._symbols_by_node: dict[ast.AST, tuple[SymbolId, ...]] = {}
@@ -36,14 +42,27 @@ class ExpressionSummarizer:
         cached = self._symbols_by_node.get(node)
         if cached is not None:
             return cached
-        symbols: set[SymbolId] = set()
-        if isinstance(node, (ast.Name, ast.Attribute)):
+        result: tuple[SymbolId, ...]
+        if isinstance(node, ast.Name):
             ref = self._resolve(node)
-            if ref.state is ResolutionState.RESOLVED and ref.symbol is not None:
-                symbols.add(ref.symbol)
-        for child in ast.iter_child_nodes(node):
-            symbols.update(self.symbols(child))
-        result = tuple(sorted(symbols))
+            result = (
+                (ref.symbol,)
+                if ref.state is ResolutionState.RESOLVED and ref.symbol is not None
+                else ()
+            )
+        elif isinstance(node, ast.IfExp) and self._branch_symbols:
+            result = self._branch_symbols(node, self.symbols)
+        elif isinstance(node, ast.Constant) or not node._fields:
+            return ()
+        else:
+            symbols: set[SymbolId] = set()
+            if isinstance(node, ast.Attribute):
+                ref = self._resolve(node)
+                if ref.state is ResolutionState.RESOLVED and ref.symbol is not None:
+                    symbols.add(ref.symbol)
+            for child in ast.iter_child_nodes(node):
+                symbols.update(self.symbols(child))
+            result = tuple(sorted(symbols))
         self._symbols_by_node[node] = result
         return result
 
@@ -108,6 +127,19 @@ class ExpressionSummarizer:
         self._expressions[node] = summary
         return summary
 
+    def _annotation(self, node: ast.expr | None) -> ExpressionSummary | None:
+        if node is None:
+            return None
+        summary = self.expression(node)
+        target = self._annotation_type(node) if self._annotation_type else None
+        if target is not None and isinstance(node, ast.Subscript):
+            # Only a transparent Annotated wrapper yields a concrete target.
+            # Its dependency metadata is not part of the parameter's type.
+            return replace(summary, symbols=(target,))
+        if target is not None and target not in summary.symbols:
+            return replace(summary, symbols=tuple(sorted((*summary.symbols, target))))
+        return summary
+
     def parameters(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
@@ -117,7 +149,7 @@ class ExpressionSummarizer:
         result = [
             FunctionParameter(
                 argument.arg,
-                self.expression(argument.annotation) if argument.annotation is not None else None,
+                self._annotation(argument.annotation),
                 index >= default_start,
                 self.expression(node.args.defaults[index - default_start])
                 if index >= default_start
@@ -134,7 +166,7 @@ class ExpressionSummarizer:
         result.extend(
             FunctionParameter(
                 argument.arg,
-                self.expression(argument.annotation) if argument.annotation is not None else None,
+                self._annotation(argument.annotation),
                 default is not None,
                 self.expression(default) if default is not None else None,
                 self._location(default) if default is not None and self._location else None,
@@ -147,9 +179,7 @@ class ExpressionSummarizer:
                 result.append(
                     FunctionParameter(
                         argument.arg,
-                        self.expression(argument.annotation)
-                        if argument.annotation is not None
-                        else None,
+                        self._annotation(argument.annotation),
                         False,
                         None,
                         None,

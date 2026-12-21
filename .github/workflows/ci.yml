@@ -18,14 +18,77 @@ jobs:
     name: Python ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.0.1
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: bash scripts/test.sh
 
-  test:
-    needs: verify
+  architecture:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "All supported Python versions passed"
+      - uses: actions/checkout@v7.0.1
+        with:
+          # PR checkout uses a merge commit. Its first parent is the base.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Check the committed tree
+        if: github.event_name == 'push'
+        run: uv run --locked --no-dev taut check . --no-cache
+      - name: Verify labeled detection cases against the base commit
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          corpus=tests/fixtures/detection/async.json
+          git show "$BASE_SHA:$corpus" > "$RUNNER_TEMP/async-base.json"
+          uv run --locked --no-dev python scripts/evaluate_detection.py "$corpus" \
+            --baseline "$RUNNER_TEMP/async-base.json" --require-clean
+      - name: Verify labeled multi-file projects
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for name in project receivers flow; do
+            corpus="tests/fixtures/detection/$name.json"
+            baseline=()
+            # A newly introduced corpus has no baseline until the next PR.
+            previous=$(git ls-tree --name-only "$BASE_SHA" -- "$corpus")
+            if [[ -n "$previous" ]]; then
+              git show "$BASE_SHA:$corpus" > "$RUNNER_TEMP/$name-base.json"
+              baseline=(--baseline "$RUNNER_TEMP/$name-base.json")
+            fi
+            uv run --locked --no-dev python scripts/evaluate_detection.py "$corpus" \
+              "${baseline[@]}" --require-clean
+          done
+      - name: Review architecture and policy changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          uv run --locked --no-dev taut review . --base "$BASE_SHA" --head "$GITHUB_SHA" \
+            --fail-on all --fail-on-weakening --fail-on-resolution-loss --fail-on-complexity \
+            --fail-on-new-call-risks \
+            --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: [verify, architecture]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both architecture and test jobs to pass
+        env:
+          TEST_RESULT: ${{ needs.verify.result }}
+          POLICY_RESULT: ${{ needs.architecture.result }}
+        run: |
+          echo "Tests $TEST_RESULT, architecture $POLICY_RESULT"
+          test "$TEST_RESULT" = success && test "$POLICY_RESULT" = success

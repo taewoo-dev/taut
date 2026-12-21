@@ -10,11 +10,12 @@ import msgspec
 from taut import __version__
 
 PROTOCOL_VERSION = 1
-# Reject resident processes that predate the English output contract.
-STATUS_SCHEMA_VERSION = 3
+# Reject resident processes predating candidate effects and call risk reporting.
+STATUS_SCHEMA_VERSION = 8
 MAX_REQUEST_SIZE = 64 * 1024
 MAX_RESPONSE_SIZE = 32 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 300.0
+DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60.0
 
 
 class CheckWire(msgspec.Struct, forbid_unknown_fields=True, frozen=True):

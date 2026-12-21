@@ -1,5 +1,23 @@
 # Migration guide
 
+## Upgrading from 0.10.x to 0.11.0
+
+Install with `uv add --dev pytaut==0.11.0` on Python 3.12 or newer.
+Existing v5 project policies still load. Restart any long-running daemon
+after upgrading. Older module caches will be rebuilt automatically.
+
+- Run `taut check . --no-cache --verbose` before enabling new review gates.
+  More precise call resolution can expose existing transaction, test HTTP
+  and blocking I/O findings. Review the call chain for indirect ASYNC001 cases.
+- Confirm the item type of each session provider. A synchronous manager no
+  longer implicitly yields an async SQLAlchemy session. Set
+  `transaction.provider_item_types` for untyped or custom managers.
+  Existing direct psycopg classifications retain their effects alongside
+  new built-in effects. Approved wrappers still require a distinct symbol.
+- Use `taut review . --base HEAD` to compare the current tree and a commit
+  with the same engine. The [review guide](docs/review.md) covers opt-in gates.
+  When reading JSON, count lexical-only calls as a subset of resolved calls.
+
 ## Upgrading from 0.9.0 to 0.10.0
 
 - Install with `uv add --dev pytaut==0.10.0` (Python 3.12 or newer).

@@ -7,6 +7,7 @@ from typing import cast
 from tests.utils.builders import analyze, make_context, make_source
 
 from taut import __version__
+from taut.domain.diagnostics import FindingDisposition
 from taut.domain.evaluations import RuleLevel
 from taut.domain.frozen import FrozenMap
 from taut.domain.ids import RuleId
@@ -85,6 +86,20 @@ def test_text_output_uses_warning_for_advisory_findings() -> None:
 
     assert "warning:" in text
     assert "Check complete: 0 errors, 1 warning" in text
+
+
+def test_large_check_groups_only_active_diagnostics_and_preserves_every_location() -> None:
+    report = _report()
+    first = report.diagnostics[0]
+    active = tuple(
+        replace(first, primary_location=replace(first.primary_location, start_line=i, end_line=i))
+        for i in range(13)
+    )
+    ignored = replace(first, disposition=FindingDisposition.IGNORED)
+    text = render_text(replace(report, diagnostics=(*active, ignored)), show_inactive=True)
+    assert text.count("error: [TIME001]") == 13
+    assert text.count("ignored: [TIME001]") == 1
+    assert "TIME001 — 13 findings in 1 file\n" in text
 
 
 def test_text_output_can_add_terminal_colors() -> None:

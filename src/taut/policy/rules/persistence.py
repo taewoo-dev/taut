@@ -90,8 +90,8 @@ class RelationshipLoadingRule:
                 return provider_uncertain
         relationships = tuple(
             fact
-            for fact in context.model.capability_values(SQLALCHEMY_RELATIONSHIPS)
-            if isinstance(fact, SQLAlchemyRelationshipFact) and fact.module_id == target.module_id
+            for fact in context.framework.facts_in(SQLALCHEMY_RELATIONSHIPS, target.module_id)
+            if isinstance(fact, SQLAlchemyRelationshipFact)
         )
         findings: list[Finding] = []
         for relationship in relationships:
@@ -264,14 +264,14 @@ class RawSqlRule:
                 return provider_uncertain
         provider_calls: dict[FactId, SQLAlchemyRawSQLFact | TortoiseRawSQLFact] = {
             fact.call.id: fact
-            for fact in context.model.capability_values(SQLALCHEMY_RAW_SQL)
-            if isinstance(fact, SQLAlchemyRawSQLFact) and fact.module_id == target.module_id
+            for fact in context.framework.facts_in(SQLALCHEMY_RAW_SQL, target.module_id)
+            if isinstance(fact, SQLAlchemyRawSQLFact)
         }
         provider_calls.update(
             {
                 fact.call.id: fact
-                for fact in context.model.capability_values(TORTOISE_RAW_SQL)
-                if isinstance(fact, TortoiseRawSQLFact) and fact.module_id == target.module_id
+                for fact in context.framework.facts_in(TORTOISE_RAW_SQL, target.module_id)
+                if isinstance(fact, TortoiseRawSQLFact)
             }
         )
         findings: list[Finding] = []

@@ -179,6 +179,58 @@ def test_unchanged_resident_run_reuses_every_layer(tmp_path: Path) -> None:
 
 
 @pytest.mark.integration
+def test_unchanged_request_keeps_warm_summaries_for_the_next_edit(tmp_path: Path) -> None:
+    request = _project(
+        tmp_path,
+        {
+            "base.py": "def value(): return 1\n",
+            "consumer.py": "from app.base import value\nasync def work(): return value()\n",
+        },
+    )
+    session = ResidentCheckSession(tmp_path)
+    session.check(request)
+    initial = session._prior_policy_context  # pyright: ignore[reportPrivateUsage]
+    assert initial is not None
+    summaries = initial.cached_function_summary_state()
+    assert summaries is not None
+
+    session.check(replace(request, output_format="json"))
+    (tmp_path / "app" / "base.py").write_text("import time\ndef value(): time.sleep(1)\n")
+    changed = session.check(request)
+
+    current = session._prior_policy_context  # pyright: ignore[reportPrivateUsage]
+    assert current is not None
+    assert current.prior_function_summary_state is summaries
+    assert b"ASYNC001" in changed.stdout
+    _assert_fresh_parity(request, changed)
+
+
+@pytest.mark.integration
+def test_retry_after_render_failure_never_reuses_an_older_policy_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _project(tmp_path)
+    session = ResidentCheckSession(tmp_path)
+    session.check(request)
+    (tmp_path / "app" / "service.py").write_text(
+        "from datetime import datetime\nvalue = datetime.now()\n"
+    )
+
+    def fail_render(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("render failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("taut.check_service.render_text", fail_render)
+        with pytest.raises(RuntimeError, match="render failure"):
+            session.check(request)
+
+    recovered = session.check(request)
+    assert b"TIME001" in recovered.stdout
+    assert recovered.counters.full_policy_rerun
+    _assert_fresh_parity(request, recovered)
+
+
+@pytest.mark.integration
 def test_ordinary_edit_matches_fresh_full_run(tmp_path: Path) -> None:
     request = _project(tmp_path)
     session = ResidentCheckSession(tmp_path)

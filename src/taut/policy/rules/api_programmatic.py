@@ -15,17 +15,13 @@ def programmatic_route_evidence(
 ) -> tuple[tuple[Finding, ...], tuple[EvaluationReason, ...]]:
     if target.module_id is None:
         return (), ()
-    functions = {
-        function.symbol_id: function
-        for module_id in context.model.modules()
-        for function in context.model.module(module_id).functions
-    }
     findings: list[Finding] = []
     gaps: list[EvaluationReason] = []
     for call in context.model.calls_in(target.module_id):
         symbol = call.ref.symbol
         if symbol is None or symbol.value.rsplit(".", maxsplit=1)[-1] != "add_api_route":
             continue
+        functions = context.indexes.functions_by_symbol
         endpoint = _argument(call, "endpoint") or _positional(call, 1)
         endpoint_symbols = endpoint.symbols if endpoint is not None else ()
         function = next(

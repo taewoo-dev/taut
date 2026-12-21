@@ -7,6 +7,7 @@ from taut.analysis.framework.pytest_facts import (
     PytestFixtureFact,
 )
 from taut.analysis.providers import CapabilitySpec
+from taut.domain.facts import GuardKind, ResolutionState
 from taut.domain.frozen import FrozenMap
 from taut.domain.ids import ModuleId
 from taut.domain.snapshot import AnalysisSnapshot
@@ -23,24 +24,48 @@ class PytestProvider:
             decorators = {
                 item.decorated_symbol: item
                 for item in module.decorators
-                if item.ref.written_name in {"fixture", "pytest.fixture"}
+                if (
+                    item.ref.state is not ResolutionState.RESOLVED
+                    and item.ref.written_name
+                    in {"fixture", "pytest.fixture", "pytest_asyncio.fixture"}
+                )
                 or (
                     item.ref.symbol is not None
-                    and item.ref.symbol.value in {"pytest.fixture", "_pytest.fixtures.fixture"}
+                    and item.ref.symbol.value
+                    in {
+                        "pytest.fixture",
+                        "_pytest.fixtures.fixture",
+                        "pytest_asyncio.fixture",
+                        "pytest_asyncio.plugin.fixture",
+                    }
                 )
             }
-            fixtures.extend(
-                PytestFixtureFact(
-                    function.symbol_id,
-                    function.module_id,
-                    function,
-                    tuple(sorted(parameter.name for parameter in function.parameters)),
-                    decorators[function.symbol_id].ref.state,
-                    function.provenance,
+            for function in module.functions:
+                decorator = decorators.get(function.symbol_id)
+                if decorator is None:
+                    continue
+                options = {argument.name: argument.value for argument in decorator.arguments}
+                name = options.get("name")
+                autouse = options.get("autouse")
+                dynamic = function.context.guard is not GuardKind.UNCONDITIONAL
+                dynamic |= any(argument.name is None for argument in decorator.arguments)
+                dynamic |= name is not None and name.literal_kind != "str"
+                dynamic |= autouse is not None and autouse.literal_kind != "bool"
+                fixtures.append(
+                    PytestFixtureFact(
+                        function.symbol_id,
+                        function.module_id,
+                        function,
+                        tuple(sorted(parameter.name for parameter in function.parameters)),
+                        decorator.ref.state,
+                        function.provenance,
+                        fixture_name=(name.literal_value or "").strip("'\"")
+                        if name is not None
+                        else None,
+                        autouse=autouse is not None and autouse.literal_value == "True",
+                        dynamic_options=dynamic,
+                    )
                 )
-                for function in module.functions
-                if function.symbol_id in decorators
-            )
         return FrozenMap(((PYTEST_FIXTURES, tuple(sorted(fixtures))),))
 
     def analyze_incremental(

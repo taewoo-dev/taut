@@ -19,42 +19,42 @@ def extract_operations(
     models_by_value = {model.value: model for model in models}
     for call in calls:
         operation = call.ref.written_name.rsplit(".", 1)[-1]
-        selected_set: set[SymbolId] = set()
         refs = call.ref.candidates + ((call.ref.symbol,) if call.ref.symbol else ())
-        for ref in refs:
-            parts = ref.value.split(".")
-            for end in range(1, len(parts) + 1):
-                model = models_by_value.get(".".join(parts[:end]))
-                if model is not None:
-                    selected_set.add(model)
-        selected = tuple(sorted(selected_set))
-        uncertain = call.ref.state in (ResolutionState.AMBIGUOUS, ResolutionState.CONDITIONAL)
-        model_ref: SymbolRef | None = None
-        if len(selected) == 1 and not uncertain:
-            model_ref = SymbolRef(
-                call.ref.written_name.rsplit(".", 1)[0],
-                ResolutionState.RESOLVED,
-                selected[0],
-                (),
-                call.ref.provenance,
+        constructors = models.intersection(refs)
+        if constructors:
+            operation = "construct"
+            receiver = call.ref.written_name
+            selected = tuple(sorted(constructors))
+        elif operation in _OPERATIONS:
+            receiver = call.ref.written_name.rsplit(".", 1)[0]
+            selected = tuple(
+                sorted(
+                    {
+                        model
+                        for ref in refs
+                        if (model := models_by_value.get(ref.value.rpartition(".")[0])) is not None
+                    }
+                )
             )
-        elif selected and uncertain:
-            model_ref = SymbolRef(
-                call.ref.written_name.rsplit(".", 1)[0],
-                call.ref.state,
-                None,
-                selected,
-                call.ref.provenance,
-            )
-        constructor = call.ref.symbol in models or (
-            uncertain and bool(selected) and "." not in call.ref.written_name
+        else:
+            continue
+        if not selected:
+            continue
+
+        # A union may contain both models and unrelated classes. Keep the full
+        # alternatives on the original call, and project only model candidates
+        # here. One possible model is conditional, never a definite receiver.
+        state = call.ref.state
+        if state is ResolutionState.AMBIGUOUS and len(selected) == 1:
+            state = ResolutionState.CONDITIONAL
+        resolved = state is ResolutionState.RESOLVED
+        model_ref = SymbolRef(
+            receiver,
+            state,
+            selected[0] if resolved else None,
+            () if resolved else selected,
+            call.ref.provenance,
         )
-        if operation not in _OPERATIONS and not constructor:
-            continue
-        if constructor:
-            operation, model_ref = "construct", call.ref
-        if model_ref is None:
-            continue
         result.append(
             PydanticOperationFact(
                 call.module_id,
@@ -63,9 +63,7 @@ def extract_operations(
                 model_ref,
                 None,
                 call.arguments,
-                call.ref.state
-                if call.ref.state is not ResolutionState.RESOLVED
-                else model_ref.state,
+                model_ref.state,
                 call.provenance,
             )
         )

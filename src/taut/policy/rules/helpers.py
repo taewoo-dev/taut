@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from taut.configuration.catalog import Effect
 from taut.domain.evaluations import EvaluationReason, RuleTargetRef, RuleVerdict
@@ -57,9 +57,7 @@ def uncertain_provider_evaluation(
                     f"provider capability {capability} is unavailable.",
                 ),
             )
-        for fact in model.capability_values(capability):
-            if getattr(fact, "module_id", None) != module_id:
-                continue
+        for fact in context.framework.facts_in(capability, module_id):
             if relevant_fact is not None and not relevant_fact(fact):
                 continue
             confidence = getattr(fact, "confidence", ResolutionState.RESOLVED)
@@ -165,23 +163,66 @@ def unresolved_call_evaluation(
     context: PolicyContext,
     module_id: ModuleId,
     candidates: tuple[SymbolId, ...],
+    *,
+    prefixes: tuple[str, ...] = (),
+    effect: Effect | None = None,
 ) -> RuleEvaluation | None:
     """Return indeterminate when a module call may be a relevant symbol."""
     names = frozenset(candidates)
+    uncertain: list[FactId] = []
     for call in context.model.calls_in(module_id):
-        if call.ref.state is ResolutionState.RESOLVED:
+        if not call.ref.candidates:
             continue
-        if call.ref.symbol in names or names.intersection(call.ref.candidates):
-            return RuleEvaluation(
-                rule_id,
-                target,
-                RuleVerdict.INDETERMINATE,
-                (),
-                EvaluationReason(
-                    "uncertain_symbol", "Could not resolve the call symbol required by this rule."
-                ),
+        if not names.isdisjoint(call.ref.candidates) or any(
+            (prefixes and symbol.value.startswith(prefixes))
+            or (
+                effect is not None
+                and (entry := context.catalog.entries.get(symbol)) is not None
+                and effect in entry.effects
             )
-    return None
+            for symbol in call.ref.candidates
+        ):
+            uncertain.append(call.id)
+    if not uncertain:
+        return None
+    return RuleEvaluation(
+        rule_id,
+        target,
+        RuleVerdict.INDETERMINATE,
+        (),
+        EvaluationReason(
+            "uncertain_symbol",
+            "Could not resolve the call symbol required by this rule.",
+            call_ids=tuple(uncertain),
+        ),
+    )
+
+
+def module_call_result(
+    rule_id: RuleId,
+    target: RuleTargetRef,
+    findings: Sequence[Finding],
+    uncertainty: RuleEvaluation | None,
+    *,
+    extra_gap: EvaluationReason | None = None,
+    applicable: bool = True,
+) -> RuleEvaluation:
+    """Preserve confirmed violations even when a different call cannot be checked."""
+    gaps: tuple[EvaluationReason, ...] = (
+        (uncertainty.reason,) if uncertainty and uncertainty.reason else ()
+    )
+    if extra_gap is not None and extra_gap not in gaps:
+        gaps += (extra_gap,)
+    if findings:
+        return RuleEvaluation(
+            rule_id, target, RuleVerdict.FAIL, tuple(findings), coverage_gaps=gaps
+        )
+    if gaps:
+        return RuleEvaluation(
+            rule_id, target, RuleVerdict.INDETERMINATE, (), gaps[0], coverage_gaps=gaps[1:]
+        )
+    verdict = RuleVerdict.PASS if applicable else RuleVerdict.NOT_APPLICABLE
+    return RuleEvaluation(rule_id, target, verdict, ())
 
 
 def unresolved_target_call_evaluation(
@@ -215,6 +256,8 @@ def unresolved_effect_evaluation(
     context: PolicyContext,
     call_id: FactId,
     effects: frozenset[Effect],
+    *,
+    transitive: bool = False,
 ) -> RuleEvaluation | None:
     """Propagate catalog-relevant symbol and bounded callback-effect uncertainty.
 
@@ -224,13 +267,13 @@ def unresolved_effect_evaluation(
     """
     call = context.model.call(call_id)
     direct = context.effect_of(call)
-    if direct.effects.intersection(effects):
+    if not direct.effects.isdisjoint(effects):
         return None
     summary = context.function_summary(call.ref.symbol)
     uncertain = context.callback_effects(call)
     if summary is not None:
         uncertain = uncertain | summary.uncertain_effects
-    if uncertain.intersection(effects):
+    if not uncertain.isdisjoint(effects):
         return RuleEvaluation(
             rule_id,
             target,
@@ -241,14 +284,16 @@ def unresolved_effect_evaluation(
                 "Could not determine how a callback with risky effects is executed.",
             ),
         )
-    if call.ref.state is ResolutionState.RESOLVED:
-        return None
-    relevant = {
-        entry.symbol
-        for entry in context.catalog.entries.values()
-        if entry.effects.intersection(effects)
-    }
-    if relevant.intersection(call.ref.candidates):
+    if transitive and (call.ref.candidates or summary is not None):
+        relevant = context.candidate_effects.relevant(context.model, call, effects)
+    else:
+        relevant = any(
+            (entry := context.canonical_catalog.entries.get(context.model.canonical_symbol(symbol)))
+            is not None
+            and not entry.effects.isdisjoint(effects)
+            for symbol in call.ref.candidates
+        )
+    if relevant:
         return RuleEvaluation(
             rule_id,
             target,

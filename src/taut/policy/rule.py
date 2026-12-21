@@ -75,6 +75,8 @@ class RuleEvaluation:
             raise ValueError("indeterminate evaluation requires a reason")
         if self.verdict is not RuleVerdict.INDETERMINATE and self.reason is not None:
             raise ValueError("only indeterminate evaluation can contain a reason")
+        if self.coverage_gaps == () and self.approval_keys == ():
+            return
         if len(self.coverage_gaps) != len(set(self.coverage_gaps)):
             raise ValueError("coverage gaps must be unique")
         if self.approval_keys != tuple(sorted(set(self.approval_keys))):

@@ -77,4 +77,13 @@ class RuleScheduler:
                         if resolution.state is not EffectResolutionState.MATCHED:
                             continue
                     targets.append(RuleTargetRef(target_kind, module_id=module_id, fact_id=call.id))
-        return tuple(sorted(targets))
+        targets.sort(key=_target_order)
+        return tuple(targets)
+
+
+def _target_order(target: RuleTargetRef) -> tuple[str, str]:
+    # Each batch has one target kind. Compare the underlying identifier strings
+    # in RuleTargetRef order without invoking nested dataclass comparisons.
+    module = target.module_id
+    detail = target.symbol_id or target.fact_id
+    return (module.value if module else "", detail.value if detail else "")

@@ -303,3 +303,26 @@ def test_incompatible_assembly_state_rebuilds_all_contributions() -> None:
     assert current.recomputed_modules == 1
     assert not current.reused_project_index
     assert current.snapshot == ProjectAnalyzer.assemble(request, results)
+
+
+def test_failed_edit_cannot_leak_into_an_independent_followup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyzer = IncrementalProjectAnalyzer(PythonAstAdapter())
+    files = {"app/a.py": "value = 1", "app/b.py": "other = 1"}
+    analyzer.analyze(_request_many(files))
+
+    def fail(*args: object, **kwargs: object) -> ProjectAssemblyState:
+        raise ValueError("injected failure after module analysis")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ProjectAssemblyState, "build", staticmethod(fail))
+        with pytest.raises(ValueError, match="injected"):
+            analyzer.analyze(_request_many({**files, "app/a.py": "value = 2"}))
+
+    # The failed change to a.py was reverted. Only b.py differs from the
+    # last published revision, so its sibling has to be safe to reuse.
+    next_request = _request_many({**files, "app/b.py": "other = 3"})
+    actual = analyzer.analyze(next_request)
+    assert analyzer.reparsed_modules == 1
+    assert actual == ProjectAnalyzer(PythonAstAdapter()).analyze(next_request)

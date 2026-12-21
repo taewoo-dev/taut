@@ -3,6 +3,14 @@ from __future__ import annotations
 from taut.configuration.catalog import AccessPath, CatalogEntry, Effect
 from taut.domain.ids import SymbolId
 
+# Async transport setup/teardown does not issue an HTTP request. Projects
+# using a custom transport can retain an explicit direct classification.
+ASYNC_CLIENT_LIFECYCLE = (
+    "httpx.AsyncClient.__aenter__",
+    "httpx.AsyncClient.__aexit__",
+    "httpx.AsyncClient.aclose",
+)
+
 
 def _direct(symbol: str, *effects: Effect) -> CatalogEntry:
     return CatalogEntry(SymbolId(symbol), frozenset(effects), AccessPath.DIRECT)
@@ -36,6 +44,7 @@ def builtin_catalog_entries() -> tuple[CatalogEntry, ...]:
         # local value handling from an unclassified potentially risky call.
         _direct("subprocess.CompletedProcess"),
         _direct("subprocess.CompletedProcess.check_returncode"),
+        *(_direct(name) for name in ASYNC_CLIENT_LIFECYCLE),
         _direct("httpx.Response.json"),
         _direct("httpx.Response.raise_for_status"),
         _direct("httpx.Cookies.get"),
@@ -49,43 +58,57 @@ def builtin_catalog_entries() -> tuple[CatalogEntry, ...]:
     # requests JSON decoding consumes an unread streaming response body.
     for name in ("json", "close", "iter_content", "iter_lines"):
         entries.append(_direct(f"requests.Response.{name}", Effect.IO_BLOCKING))
-    for name in ("run", "call", "check_call", "check_output"):
+    for name in (
+        "run",
+        "call",
+        "check_call",
+        "check_output",
+        "Popen",
+        "Popen.communicate",
+        "Popen.wait",
+    ):
         entries.append(_direct(f"subprocess.{name}", Effect.IO_BLOCKING))
     for owner in ("pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"):
         for method in ("read_text", "read_bytes", "write_text", "write_bytes", "open", "stat"):
             entries.append(_direct(f"{owner}.{method}", Effect.IO_BLOCKING))
-    for owner in ("requests.Session", "requests.sessions.Session"):
-        for method in (
-            "get",
-            "post",
-            "put",
-            "delete",
-            "patch",
-            "head",
-            "options",
-            "request",
-            "send",
-        ):
-            entries.append(_direct(f"{owner}.{method}", Effect.IO_BLOCKING, Effect.EXTERNAL_CALL))
-    for name in ("Popen", "Popen.communicate", "Popen.wait"):
-        entries.append(_direct(f"subprocess.{name}", Effect.IO_BLOCKING))
-    for name in ("get", "post", "put", "delete", "patch", "head", "options", "request"):
-        entries.append(
-            _direct(
-                f"requests.{name}",
-                Effect.IO_BLOCKING,
-                Effect.EXTERNAL_CALL,
-            )
-        )
-    http_methods = ("get", "post", "put", "delete", "patch", "head", "options", "request", "send")
-    for name in http_methods:
-        entries.append(
-            _direct(
-                f"httpx.Client.{name}",
-                Effect.IO_BLOCKING,
-                Effect.EXTERNAL_CALL,
-            )
-        )
-        entries.append(_direct(f"httpx.AsyncClient.{name}", Effect.EXTERNAL_CALL))
-        entries.append(_direct(f"aiohttp.ClientSession.{name}", Effect.EXTERNAL_CALL))
+    entries.extend(_http_client_entries())
+    entries.extend(_DRIVER_ENTRIES)
     return tuple(sorted(entries, key=lambda entry: entry.symbol))
+
+
+def _http_client_entries() -> list[CatalogEntry]:
+    methods = ("get", "post", "put", "delete", "patch", "head", "options", "request")
+    entries = [
+        _direct(f"requests.{method}", Effect.IO_BLOCKING, Effect.EXTERNAL_CALL)
+        for method in methods
+    ]
+    for method in (*methods, "send"):
+        for client in ("requests.Session", "requests.sessions.Session", "httpx.Client"):
+            entries.append(_direct(f"{client}.{method}", Effect.IO_BLOCKING, Effect.EXTERNAL_CALL))
+        for client in ("httpx.AsyncClient", "aiohttp.ClientSession"):
+            entries.append(_direct(f"{client}.{method}", Effect.EXTERNAL_CALL))
+    return entries
+
+
+def _driver_entries() -> list[CatalogEntry]:
+    """Track transaction ownership separately from synchronous driver I/O."""
+    entries: list[CatalogEntry] = []
+    for prefix in ("psycopg", "psycopg.connection", "psycopg.connection_async"):
+        for kind in ("Connection", "AsyncConnection"):
+            if prefix != "psycopg" and prefix.endswith("_async") != kind.startswith("Async"):
+                continue
+            owner = f"{prefix}.{kind}"
+            blocking = (Effect.IO_BLOCKING,) if kind == "Connection" else ()
+            entries.append(_direct(f"{owner}.commit", Effect.TX_COMMIT, *blocking))
+            entries.append(_direct(f"{owner}.rollback", Effect.TX_ROLLBACK, *blocking))
+            if blocking:
+                entries.append(_direct(f"{owner}.execute", *blocking))
+    for method in ("execute", "executemany"):
+        entries.append(_direct(f"psycopg.Cursor.{method}", Effect.IO_BLOCKING))
+    return entries
+
+
+_DRIVER_ENTRIES = tuple(_driver_entries())
+# Projects could already declare these operations before driver support.
+# Preserve their direct effects in addition to every mandatory built-in.
+ADDITIVE_DRIVER_SYMBOLS = frozenset(entry.symbol for entry in _DRIVER_ENTRIES)
