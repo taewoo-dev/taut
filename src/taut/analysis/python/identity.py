@@ -2,5 +2,5 @@
 
 from taut.analysis.contracts import AdapterIdentity
 
-# Version 13 separates returned values from callees and joins inferred types by flow.
-PYTHON_AST_IDENTITY = AdapterIdentity(name="python-ast", version="13")
+# Version 23 links constructor, return-path and value-flow evidence across modules.
+PYTHON_AST_IDENTITY = AdapterIdentity(name="python-ast", version="23")

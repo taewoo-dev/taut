@@ -28,7 +28,7 @@ Usage: bash scripts/test.sh [OPTIONS]
 
 Options:
   --skip-static     Skip convention, format, lint, and type checks
-  --skip-build      Skip wheel build and isolated import smoke
+  --skip-build      Skip package build and installed CLI checks
   --only <target>   Run one pytest path or node; pass remaining args to pytest
   -h, --help        Show this help
 EOF
@@ -122,11 +122,44 @@ if [[ "$SKIP_BUILD" == false ]]; then
   WHEELS=("$BUILD_DIR"/*.whl)
   [[ -e "${WHEELS[0]}" ]] || fail "uv build did not produce a wheel"
   uv run --isolated --no-project --with "${WHEELS[0]}" -- \
-    python -c "import taut; from taut.cli import main; print(taut.__version__)"
+    python -I - check --daemon=required <<'PY'
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+
+import taut
+
+dist = distribution("pytaut")
+assert dist.version == taut.__version__, (dist.version, taut.__version__)
+assert Path(taut.__file__).resolve() == dist.locate_file("taut/__init__.py").resolve()
+(entry,) = dist.entry_points.select(group="console_scripts", name="taut")
+assert entry.value == "taut.cli_entry:main", entry
+assert callable(entry.load())
+heavy = {
+    "taut.cli_local",
+    "taut.check_service",
+    "taut.policy.packs",
+    "taut.analysis.python.language_adapter",
+}
+loaded = heavy.intersection(sys.modules)
+assert not loaded, sorted(loaded)
+
+# The in-process API can still take arbitrary arguments and run locally.
+from taut.cli import main
+
+assert callable(main)
+print(f"Verified pytaut {dist.version} console entry point {entry.value}")
+PY
   uv run --isolated --no-project --with "${WHEELS[0]}" -- \
     taut config validate "$PROJECT_ROOT/tests/fixtures/installed_smoke"
   uv run --isolated --no-project --with "${WHEELS[0]}" -- \
     taut check "$PROJECT_ROOT/tests/fixtures/installed_smoke" --no-cache
+  uv run --isolated --no-project --with "${WHEELS[0]}" -- \
+    taut check "$PROJECT_ROOT/examples/test-layers" --no-cache
+  if git -C "$PROJECT_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+    uv run --isolated --no-project --with "${WHEELS[0]}" -- \
+      taut review "$PROJECT_ROOT/tests/fixtures/installed_smoke" --base HEAD --head HEAD
+  fi
 else
   section "4-5/5" "Skipping build verification (--skip-build)"
 fi

@@ -57,5 +57,5 @@ def test_pytest_provider_incremental_result_matches_full_analysis() -> None:
 def test_pytest_provider_is_public_plugin_contract() -> None:
     provider = PublicPytestProvider()
     assert provider.id == "taut.pytest"
-    assert provider.version == "1"
+    assert provider.version == "3"
     assert {item.id for item in provider.provides} == {PYTEST_FIXTURES}

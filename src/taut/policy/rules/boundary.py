@@ -12,17 +12,13 @@ from taut.domain.evaluations import (
 )
 from taut.domain.facts import AnalysisStage, CallFact, GuardKind, ImportFact, ResolutionState
 from taut.domain.findings import EvidenceItem, Finding
-from taut.domain.ids import ModuleId, RuleId, SymbolId
+from taut.domain.ids import FactId, ModuleId, RuleId, SymbolId
 from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
-from taut.policy.rules.helpers import (
-    build_finding,
-    module_fact_uncertainty,
-    unresolved_call_evaluation,
-)
+from taut.policy.rules.helpers import build_finding, module_call_result, module_fact_uncertainty
 
 RULE_ID = RuleId("BOUNDARY001")
-RULE_VERSION = 2
+RULE_VERSION = 4
 
 
 def _matches_prefix(import_fact: ImportFact, prefix: ModuleId) -> bool:
@@ -58,11 +54,11 @@ def _finding(
     )
 
 
-def _matches_call(call: CallFact, pattern: str) -> bool:
-    return bool(
-        call.ref.state is ResolutionState.RESOLVED
-        and call.ref.symbol is not None
-        and fnmatchcase(call.ref.symbol.value, pattern)
+def _matching_pattern(symbol: SymbolId, boundary: ImportBoundary) -> str | None:
+    # Patterns belong to the configuration. Only the resolver supplies symbols.
+    return next(
+        (pattern for pattern in boundary.forbidden_calls if fnmatchcase(symbol.value, pattern)),
+        None,
     )
 
 
@@ -91,6 +87,63 @@ def _call_finding(
     )
 
 
+def _forbidden_imports(
+    imports: tuple[ImportFact, ...], boundaries: tuple[ImportBoundary, ...], role: str
+) -> list[Finding]:
+    findings: list[Finding] = []
+    seen: set[tuple[str, str, int, int]] = set()
+    for import_fact in imports:
+        if import_fact.context.guard is GuardKind.TYPE_CHECKING_ONLY:
+            continue
+        for boundary in boundaries:
+            prefix = next(
+                (item for item in boundary.forbidden_imports if _matches_prefix(import_fact, item)),
+                None,
+            )
+            if prefix is not None:
+                key = (
+                    boundary.name,
+                    prefix.value,
+                    import_fact.location.start_line,
+                    import_fact.location.start_column,
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(_finding(import_fact, boundary, prefix, role))
+    return findings
+
+
+def _forbidden_calls(
+    calls: tuple[CallFact, ...], boundaries: tuple[ImportBoundary, ...], role: str
+) -> tuple[list[Finding], EvaluationReason | None]:
+    findings: list[Finding] = []
+    uncertain: list[FactId] = []
+    call_boundaries = tuple(boundary for boundary in boundaries if boundary.forbidden_calls)
+    if not call_boundaries:
+        return findings, None
+    for call in calls:
+        if call.ref.state is not ResolutionState.RESOLVED or call.ref.symbol is None:
+            if any(
+                _matching_pattern(candidate, boundary) is not None
+                for candidate in call.ref.candidates
+                for boundary in call_boundaries
+            ):
+                uncertain.append(call.id)
+            continue
+        for boundary in call_boundaries:
+            pattern = _matching_pattern(call.ref.symbol, boundary)
+            if pattern is not None:
+                findings.append(_call_finding(call, boundary, pattern, role))
+    if not uncertain:
+        return findings, None
+    return findings, EvaluationReason(
+        "uncertain_symbol",
+        "Could not resolve the call symbol required by this rule.",
+        call_ids=tuple(uncertain),
+    )
+
+
 class ForbiddenImportRule:
     def evaluate(self, target: RuleTargetRef, context: PolicyContext) -> RuleEvaluation:
         if target.module_id is None:
@@ -116,55 +169,12 @@ class ForbiddenImportRule:
         uncertainty = module_fact_uncertainty(RULE_ID, target, context, target.module_id)
         if uncertainty is not None:
             return uncertainty
-        uncertainty = unresolved_call_evaluation(
-            RULE_ID,
-            target,
-            context,
-            target.module_id,
-            tuple(SymbolId(call) for boundary in boundaries for call in boundary.forbidden_calls),
-        )
-        if uncertainty is not None:
-            return uncertainty
-        findings: list[Finding] = []
-        seen: set[tuple[str, str, int, int]] = set()
-        for import_fact in context.model.module(target.module_id).imports:
-            if import_fact.context.guard is GuardKind.TYPE_CHECKING_ONLY:
-                continue
-            for boundary in boundaries:
-                prefix = next(
-                    (
-                        item
-                        for item in boundary.forbidden_imports
-                        if _matches_prefix(import_fact, item)
-                    ),
-                    None,
-                )
-                if prefix is not None:
-                    key = (
-                        boundary.name,
-                        prefix.value,
-                        import_fact.location.start_line,
-                        import_fact.location.start_column,
-                    )
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    findings.append(
-                        _finding(import_fact, boundary, prefix, classification.role.value)
-                    )
-        for call in context.model.module(target.module_id).calls:
-            for boundary in boundaries:
-                pattern = next(
-                    (item for item in boundary.forbidden_calls if _matches_call(call, item)),
-                    None,
-                )
-                if pattern is not None:
-                    findings.append(
-                        _call_finding(call, boundary, pattern, classification.role.value)
-                    )
-        if findings:
-            return RuleEvaluation(RULE_ID, target, RuleVerdict.FAIL, tuple(findings))
-        return RuleEvaluation(RULE_ID, target, RuleVerdict.PASS, ())
+        module = context.model.module(target.module_id)
+        role = classification.role.value
+        findings = _forbidden_imports(module.imports, boundaries, role)
+        call_findings, gap = _forbidden_calls(module.calls, boundaries, role)
+        findings.extend(call_findings)
+        return module_call_result(RULE_ID, target, findings, None, extra_gap=gap)
 
 
 def boundary_rule_definition() -> RuleDefinition:

@@ -5,6 +5,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
+import pytest
+from scripts import benchmark_performance
 from scripts.benchmark_performance import (
     BASELINE_SCHEMA,
     TimedProvider,
@@ -17,6 +19,7 @@ from scripts.benchmark_performance import (
     request_for,
     rss_bytes,
 )
+from scripts.benchmark_scaling import benchmark
 
 from taut.analysis.framework.indexes import grouped
 from taut.analysis.project_analyzer import ProjectAnalyzer
@@ -224,3 +227,33 @@ def test_sqlalchemy_index_builder_is_one_pass() -> None:
 
     items = Counting([(i % 7, i) for i in range(140)])
     assert len(grouped(items, lambda item: item[0])) == 7 and items.visits == 140
+
+
+def test_benchmark_sorts_paths_past_three_digits() -> None:
+    sources = request_for(1001, mixed=True).sources
+    assert len(sources) == 1001
+    assert [s.path for s in sources] == sorted(s.path for s in sources)
+
+
+@pytest.mark.parametrize("workload", ["api", "pytest"])
+def test_scaling_benchmark_checks_edit_and_revert_against_fresh(workload: str) -> None:
+    result = benchmark(Path(__file__).resolve().parents[2], workload, 3, 1)
+    digests = cast(list[str], result["json_sha256"])
+    assert len(set(digests)) == 2
+    assert set(cast(dict[str, float], result["median_ms"])) == {
+        "initial",
+        "unchanged",
+        "edit",
+        "revert",
+    }
+
+
+def test_synthetic_benchmark_rejects_incomplete_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = benchmark_performance.Measurement(1.0, 1, 1.0, "abc", 8, 0, 1)
+
+    def incomplete(request: object) -> benchmark_performance.Measurement:
+        return result
+
+    monkeypatch.setattr(benchmark_performance, "measure", incomplete)
+    with pytest.raises(RuntimeError, match="engine errors"):
+        benchmark_performance.run("small", mixed=True, repeats=1)

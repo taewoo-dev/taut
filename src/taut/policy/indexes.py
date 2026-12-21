@@ -28,6 +28,46 @@ def _matching_candidate_cache() -> dict[
     return {}
 
 
+def _include_adapter_factories(
+    model: SemanticModel,
+    functions: Mapping[SymbolId, FunctionFact],
+    adapters: set[SymbolId],
+    external_constructors: tuple[SymbolId, ...],
+) -> None:
+    """Propagate constructor reachability once along reverse return edges."""
+    targets = adapters.union(external_constructors)
+    if not targets:
+        return
+    returned_by: dict[SymbolId, list[SymbolId]] = {}
+    for function in functions.values():
+        for returned in function.returned_symbols:
+            canonical = model.canonical_symbol(returned)
+            returned_by.setdefault(canonical, []).append(function.symbol_id)
+    worklist = list(targets)
+    while worklist:
+        for factory in returned_by.pop(worklist.pop(), ()):
+            if factory not in adapters:
+                adapters.add(factory)
+                worklist.append(factory)
+
+
+def _class_ancestors(
+    bases: Mapping[SymbolId, frozenset[SymbolId]],
+) -> dict[SymbolId, frozenset[SymbolId]]:
+    result: dict[SymbolId, frozenset[SymbolId]] = {}
+    for symbol, direct in bases.items():
+        pending = list(direct)
+        ancestors: set[SymbolId] = set()
+        while pending:
+            parent = pending.pop()
+            if parent in ancestors:
+                continue
+            ancestors.add(parent)
+            pending.extend(bases.get(parent, ()))
+        result[symbol] = frozenset(ancestors)
+    return result
+
+
 @dataclass(frozen=True)
 class PolicyIndexes:
     """Project-wide facts shared by rules during one policy run."""
@@ -124,34 +164,9 @@ class PolicyIndexes:
                     symbol in _BASE_SETTINGS for base in class_fact.bases for symbol in base.symbols
                 ):
                     settings_symbols.add(class_fact.symbol_id)
-        construction_targets = adapter_symbols.union(boundaries.external_client_constructors)
-        construction_factories: set[SymbolId] = set()
-        changed = True
-        while changed:
-            changed = False
-            known_targets = construction_targets.union(construction_factories)
-            for function in functions_by_symbol.values():
-                canonical_returns = {
-                    model.canonical_symbol(symbol) for symbol in function.returned_symbols
-                }
-                if (
-                    function.symbol_id not in construction_factories
-                    and canonical_returns.intersection(known_targets)
-                ):
-                    construction_factories.add(function.symbol_id)
-                    changed = True
-        adapter_symbols.update(construction_factories)
-        class_ancestors: dict[SymbolId, frozenset[SymbolId]] = {}
-        for symbol in classes_by_symbol:
-            pending = list(class_bases.get(symbol, ()))
-            ancestors: set[SymbolId] = set()
-            while pending:
-                parent = pending.pop()
-                if parent in ancestors:
-                    continue
-                ancestors.add(parent)
-                pending.extend(class_bases.get(parent, ()))
-            class_ancestors[symbol] = frozenset(ancestors)
+        _include_adapter_factories(
+            model, functions_by_symbol, adapter_symbols, boundaries.external_client_constructors
+        )
         return cls(
             adapter_implementation_symbols=frozenset(adapter_symbols),
             settings_constructor_symbols=frozenset(settings_symbols),
@@ -161,7 +176,7 @@ class PolicyIndexes:
             ),
             classes_by_symbol=MappingProxyType(classes_by_symbol),
             class_bases=MappingProxyType(class_bases),
-            class_ancestors=MappingProxyType(class_ancestors),
+            class_ancestors=MappingProxyType(_class_ancestors(class_bases)),
             logged_external_call_symbols=frozenset(boundaries.logged_external_calls),
             logged_external_call_prefixes=tuple(
                 f"{symbol.value}." for symbol in boundaries.logged_external_calls

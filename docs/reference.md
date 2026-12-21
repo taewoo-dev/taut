@@ -8,10 +8,11 @@ not hard-code the names or directory layout of any company or service.
 
 Version 0.10.0 adds English output, stronger callback and lambda analysis, incremental
 reuse, and advisory rule adoption. Version 0.10.1 corrects returned-value identities and
-explicitly classifies local response/result operations. It supports Python 3.12 or newer:
+explicitly classifies local response/result operations. Version 0.11.0 adds Git review,
+trend reports and test-layer policies. Taut requires Python 3.12 or newer.
 
 ```bash
-uv add --dev pytaut==0.10.1
+uv add --dev pytaut==0.11.0
 ```
 
 For a reproducible source install, use a release tag or full commit SHA instead of the default Git
@@ -314,9 +315,18 @@ mapper must be a typed `classmethod`, and its body must map fields explicitly—
 still rejected. DTO immutability accepts frozen dataclasses and Pydantic models configured with
 `ConfigDict(frozen=True)`, including inheritance from a proven frozen base.
 
-`TEST002` trusts only pytest fixtures whose decorator and dependency chain are present in the
-`taut.pytest.fixtures@1` capability. Approve the fixture by a configured fixture role or an exact
-`test_http_fixture_symbols` entry; a same-named ordinary parameter is not sufficient.
+`TEST002` resolves the requested pytest fixture through the
+`taut.pytest.fixtures@1` capability. Approve that fixture by its configured fixture role
+or an exact `test_http_fixture_symbols` entry; a same-named ordinary parameter is not
+sufficient. Approval does not propagate from fixture dependencies. A wrapper fixture
+must have its own approval, even if it returns an approved fixture's value.
+Taut also recognizes an unchanged client passed directly from a test into a
+helper when all known callers supply an approved fixture. See the
+[forwarding limits](test-layers.md#fixture-boundaries-test003).
+
+`TEST003` optionally checks direct and indirect fixture dependencies by test role.
+See [test layer policies](test-layers.md) for role configuration, explicit test-zone
+activation, supported fixture resolution, and a runnable example.
 
 Every Python file below the project root must be analyzed or excluded with a reason:
 
@@ -398,9 +408,14 @@ taut check .
 taut check . --verbose
 taut check . --format json
 taut check . --daemon auto
+taut review . --base HEAD
+taut review . --base HEAD~1 --head HEAD --fail-on all --format markdown
 taut rules --format json
 taut rules ASYNC001 --format json
 ```
+
+The [`taut review` command](review.md) compares Git revisions or
+the working tree. Its JSON report and exit conditions are specific to review.
 
 Normal CLI checks use the project-local `.taut_cache` by default. Repeated editor or local
 development checks can use the resident analyzer with `--daemon auto`; CI should normally keep
@@ -513,7 +528,7 @@ verbose text expose effective levels even when a rule has no findings. See the
 | Database and transactions | `TX001`-`003`, `SESSION001`-`003`, `ORM001`, `ORM002`, `DB001`, `SQL001` |
 | External calls | `HTTP001`, `LOG001`, `CAT001` |
 | Data contracts | `DTO001`, `DTO002`, `SNAPSHOT001`, `SCHEMA001`-`003`, `API001`-`003`, `ENUM001`, `EXC001` |
-| Test boundaries | `TEST001`, `TEST002` |
+| Test boundaries | `TEST001`, `TEST002`, `TEST003` |
 | Inline ignores | `IGNORE001` |
 
 Each rule declares whether it applies to `prod`, `test`, `migration`, or `script` code. Missing
@@ -530,7 +545,7 @@ target, so each group-C rule follows its matrix row (`evaluate`-compatible for r
 continue, `not_applicable` where no target exists). This preserves unrelated-uncertainty behavior
 and avoids manufacturing relevance from written names.
 
-The built-in backend pack contains all 49 rules. It consumes versioned semantic capabilities from
+The built-in backend pack contains all 50 rules. It consumes versioned semantic capabilities from
 the built-in Python provider (`taut.syntax@1`, `taut.bindings@1`, `taut.imports@1`, and
 `taut.uses@1`). Third-party integrations can use the public `taut.plugins.v1` and
 `taut.semantic.v1` contracts without importing the concrete AST analyzer. See
@@ -549,6 +564,42 @@ built-in providers in stable order: `taut.python-core`, `taut.fastapi`, `taut.py
 `taut.pytest`, `taut.sqlalchemy`, and `taut.tortoise`. An explicit `providers` list is authoritative (for example,
 listing only `taut.python-core` intentionally omits framework providers); provider IDs must be
 unique.
+
+### Session types and dependency injection
+
+For a parameter declared as `db: Db`, Taut can follow
+`Db = Annotated[AsyncSession, Depends(get_db)]`, simple aliases, `TypeAlias`
+and non-generic `type` aliases through local imports and re-exports. The
+first type argument supplies the receiver type. Dependency metadata is never
+executed.
+
+Supported flows include an explicit None check or early return, typed
+sequence and mapping elements, tuple unpacking, fields declared on a class
+or initialized from a typed parameter, and annotated function and method
+results. Taut links these contracts across modules. For an async function
+the result type applies to the awaited value. Receiver paths can follow up
+to 12 field, property and method steps, including declarations inherited
+through a single statically resolved base.
+
+Taut links standard `contextlib.contextmanager` and `asynccontextmanager`
+providers with declared iterator item types across modules. It can also
+follow an imported factory alias such as
+`Callable[[], AbstractAsyncContextManager[Session]]` on a parameter or field.
+The item type applies inside the matching `with` or `async with`. For
+example, assigning `save = writer.commit` inside the block and calling
+`await save()` preserves the method identity and the invocation location.
+Changing the provider contract causes cached callers to be linked again.
+
+A bound method can be assigned, captured by a nested function or passed to
+a supported local callback invoker. The method needs an invocation site.
+Saving a method alone does not establish a call. When a branch also permits
+another type, known candidates can produce an indeterminate verdict.
+A separate confirmed violation stays visible alongside that coverage gap.
+
+These checks rely on declared types. Generic substitution, dynamically
+installed attributes, unannotated third-party factories, mutations through aliases and
+runtime injection overrides can still hide calls or invalidate an annotation.
+Unresolved code without a known candidate can still pass a rule.
 
 ### Tortoise ORM
 
@@ -581,11 +632,22 @@ boundary_contexts = ["app.db.transaction"]
 "app.db.transaction" = "tortoise.backends.base.client.TransactionalDBClient"
 ```
 
-`session_providers` describes resource lifetime; it does not prove atomicity. Put only genuinely
-atomic context managers in `boundary_contexts`. `provider_item_types` keys must also appear in
-`session_providers`. SQLAlchemy wrappers remain
-backward compatible and default to `sqlalchemy.ext.asyncio.AsyncSession` when no item type is
-specified.
+`session_providers` describes resource lifetime. Put only genuinely atomic context managers
+in `boundary_contexts`. Each `provider_item_types` key must also appear in `session_providers`.
+Taut resolves the value bound by `as` in this order.
+
+1. Use the explicit `provider_item_types` entry if present.
+2. Follow a supported context manager return annotation or a typed generator wrapped by
+   the matching `contextlib` decorator. For example, a synchronous manager yielding
+   `psycopg.Connection[Row]` gives the caller a psycopg connection.
+3. For backward compatibility, an unannotated provider used in `async with` defaults to
+   `sqlalchemy.ext.asyncio.AsyncSession`. This includes providers outside the analyzed source.
+   A synchronous `with` or an unsupported return annotation leaves the type unknown.
+   Declare the item type explicitly for untyped providers that use a different driver.
+
+The default catalog checks transaction ownership for psycopg connection commits and
+rollbacks. It also checks for blocking synchronous connection operations and cursor
+execution in async code. Driver calls can be reached through a helper.
 
 `ORM001`, `ORM002`, and `DB001` keep their SQLAlchemy-specific meanings. Tortoise does not expose
 equivalent per-relationship lazy-loading or per-column timezone options, so Taut does not pretend
@@ -595,6 +657,8 @@ as separate rules when there is a precise, enforceable contract.
 A resolved, unregistered call under a configured risky-symbol prefix is reported as a `CAT001`
 warning. Other unknown calls are not universally flagged. After classifying a call, add it to the
 project effect catalog for precise enforcement.
+For an exact direct operation with no modeled effects, `effects = []` records
+that decision. An approved wrapper still needs at least one declared effect.
 
 Library return values have identities separate from their factories. Known HTTP client
 methods return response objects; awaiting a known async HTTP method returns a response,

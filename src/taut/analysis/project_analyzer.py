@@ -6,6 +6,7 @@ import json
 from taut.analysis.contracts import AnalysisRequest, LanguageAdapter, ModuleAnalysisResult
 from taut.analysis.project_index import build_project_index
 from taut.analysis.project_relations import build_project_relations
+from taut.analysis.type_links import TypeLinker
 from taut.domain.facts import CompletenessState, ModuleFacts, ResolutionState
 from taut.domain.frozen import FrozenMap
 from taut.domain.ids import SnapshotId
@@ -16,6 +17,7 @@ from taut.domain.snapshot import (
     AnalysisInputDigest,
     AnalysisSnapshot,
     ResolutionCoverage,
+    lexical_count,
 )
 
 
@@ -43,6 +45,7 @@ class ProjectAnalyzer:
             raise ValueError(
                 f"analysis result module order mismatch: expected {expected}, got {actual}"
             )
+        results = TypeLinker().link(results)
         modules: list[ModuleFacts] = []
         module_relations: list[ModuleRelations] = []
         issues: list[EngineIssue] = []
@@ -62,6 +65,7 @@ class ProjectAnalyzer:
             complete_modules=states.count(CompletenessState.COMPLETE),
             partial_modules=states.count(CompletenessState.PARTIAL),
             failed_modules=states.count(CompletenessState.FAILED),
+            lexical_only_calls=sum(lexical_count(module) for module in modules),
             calls=resolution_coverage(tuple(call.ref.state for call in calls)),
             references=resolution_coverage(tuple(reference.ref.state for reference in references)),
             resolved_imports=len(project.import_edges),
@@ -109,7 +113,7 @@ def analysis_digest(request: AnalysisRequest) -> str:
         "resolver": {
             "source_roots": [root.value for root in request.resolver.source_roots],
             "context_manager_providers": [
-                (provider.symbol.value, provider.item_type.value)
+                (provider.symbol.value, provider.item_type.value, provider.fallback)
                 for provider in request.resolver.context_manager_providers
             ],
         },

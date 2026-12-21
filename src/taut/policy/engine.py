@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Protocol
 
 from taut.configuration.manifest import Zone
@@ -18,13 +19,13 @@ from taut.domain.findings import Finding
 from taut.domain.ids import ModuleId, RuleId
 from taut.domain.issues import EngineIssue, EngineIssueKind
 from taut.domain.reports import CoverageIssue, CoverageReport
+from taut.policy.call_risks import call_risks
 from taut.policy.context import PolicyContext
 from taut.policy.effect_reuse import equivalent_effect_modules, supports_effect_reuse
 from taut.policy.registry import RuleRegistry
 from taut.policy.rule import RuleEvaluation, RuleRequirements
 from taut.policy.scheduler import RuleScheduler
 
-_EvaluationKey = tuple[RuleId, RuleTargetRef]
 _RegistryEntry = tuple[object, ...]
 _RegistryIdentity = tuple[_RegistryEntry, ...]
 
@@ -85,10 +86,10 @@ class PolicyEngine:
         self._scheduler = scheduler or RuleScheduler()
 
     def run(self, context: PolicyContext) -> PolicyRunResult:
-        return self._execute(context, {}).result
+        return self._execute(context).result
 
     def run_tracked(self, context: PolicyContext) -> IncrementalPolicyResult:
-        execution = self._execute(context, {})
+        execution = self._execute(context)
         return IncrementalPolicyResult(
             execution.result,
             IncrementalState(
@@ -111,13 +112,14 @@ class PolicyEngine:
             return self.run_tracked(context)
         previous = prior_result.result
         identity = self._registry_identity()
+        touched = changes.touched
         if (
             prior_result.state.registry_identity != identity
             or previous.engine_issues
-            or not self._safe_context(context, prior_context, changes)
+            or not self._safe_context(context, prior_context, touched)
         ):
             return self.run_tracked(context)
-        if not changes.touched:
+        if not touched:
             return IncrementalPolicyResult(
                 previous,
                 IncrementalState(
@@ -131,43 +133,38 @@ class PolicyEngine:
             rule_id
             for rule_id, definition in self._registry.definitions.items()
             if supports_effect_reuse(definition)
+            and (setting := context.policy.rules.get(rule_id)) is not None
+            and setting.level is not RuleLevel.OFF
         )
-        equivalent: frozenset[ModuleId] = (
-            equivalent_effect_modules(
-                context, prior_context, impact_graph.impacted - changes.touched
+        impacted = impact_graph.impacted
+        candidates = impacted - touched
+        effect_targets = impacted
+        if effect_rules and candidates:
+            effect_targets = impacted - equivalent_effect_modules(
+                context, prior_context, candidates, previous.findings
             )
-            if effect_rules
-            else frozenset()
-        )
+
+        # One immutable selection per impact class, shared by filtering and scheduling.
+        # Recomputing the set difference per call target is quadratic on shared edits.
+        target_modules: dict[RuleId, frozenset[ModuleId]] = {}
+        for rule_id, definition in self._registry.definitions.items():
+            if definition.change_impact is ChangeImpact.SELF:
+                target_modules[rule_id] = touched
+            elif definition.change_impact is ChangeImpact.DEPENDENTS:
+                target_modules[rule_id] = effect_targets if rule_id in effect_rules else impacted
+
+        # _execute emits a contiguous, ordered run of evaluations for every rule.
+        # Project-wide rules have no selection and are always rescheduled in full.
         reuse_by_rule: dict[RuleId, list[RuleEvaluation]] = {}
-        for evaluation in previous.evaluations:
-            definition = self._registry.definitions[evaluation.rule_id]
-            module = evaluation.target.module_id
-            if module is None or definition.change_impact is ChangeImpact.PROJECT:
-                continue
-            invalidated = (
-                changes.touched
-                if definition.change_impact is ChangeImpact.SELF
-                else impact_graph.impacted
-            )
-            if evaluation.rule_id in effect_rules:
-                invalidated = invalidated - equivalent
-            if module not in invalidated:
-                reuse_by_rule.setdefault(evaluation.rule_id, []).append(evaluation)
-        target_modules = {
-            rule_id: (
-                frozenset(context.model.modules())
-                if definition.change_impact is ChangeImpact.PROJECT
-                else (
-                    changes.touched
-                    if definition.change_impact is ChangeImpact.SELF
-                    else impact_graph.impacted
-                    - (equivalent if rule_id in effect_rules else frozenset())
-                )
-            )
-            for rule_id, definition in self._registry.definitions.items()
-        }
-        execution = self._execute(context, {}, target_modules, reuse_by_rule)
+        for rule_id, group in groupby(previous.evaluations, key=lambda item: item.rule_id):
+            invalidated = target_modules.get(rule_id)
+            if invalidated is not None:
+                reuse_by_rule[rule_id] = [
+                    item
+                    for item in group
+                    if (module := item.target.module_id) is not None and module not in invalidated
+                ]
+        execution = self._execute(context, target_modules, reuse_by_rule)
         return IncrementalPolicyResult(
             execution.result,
             IncrementalState(
@@ -186,7 +183,7 @@ class PolicyEngine:
         self,
         context: PolicyContext,
         prior: PolicyContext,
-        changes: ChangeView,
+        touched: frozenset[ModuleId],
     ) -> bool:
         if (
             context.policy != prior.policy
@@ -197,9 +194,9 @@ class PolicyEngine:
             return False
         current_modules = set(context.model.modules())
         prior_modules = set(prior.model.modules())
-        if (current_modules ^ prior_modules).difference(changes.touched):
+        if (current_modules ^ prior_modules).difference(touched):
             return False
-        for module_id in (current_modules & prior_modules).difference(changes.touched):
+        for module_id in (current_modules & prior_modules).difference(touched):
             if (
                 context.classification.get(module_id) != prior.classification.get(module_id)
                 or context.model.module(module_id).completeness
@@ -234,15 +231,12 @@ class PolicyEngine:
     def _execute(
         self,
         context: PolicyContext,
-        reuse: Mapping[_EvaluationKey, RuleEvaluation],
         target_modules: Mapping[RuleId, frozenset[ModuleId]] | None = None,
         prior_by_rule: Mapping[RuleId, list[RuleEvaluation]] | None = None,
     ) -> _Execution:
         evaluations: list[RuleEvaluation] = []
-        reuse_by_rule: dict[RuleId, list[RuleEvaluation]] = dict(prior_by_rule or {})
-        if target_modules is not None and prior_by_rule is None:
-            for (rule_id, _), evaluation in reuse.items():
-                reuse_by_rule.setdefault(rule_id, []).append(evaluation)
+        reuse_by_rule: Mapping[RuleId, list[RuleEvaluation]] = prior_by_rule or {}
+        reused = 0
         issues: list[EngineIssue] = []
         enabled_rules = 0
         target_cache: dict[
@@ -272,17 +266,15 @@ class PolicyEngine:
                     )
                 )
                 target_cache[target_key] = targets
-            rule_evaluations = list(reuse_by_rule.get(rule_id, ()))
+            previous = reuse_by_rule.get(rule_id, ())
+            reused += len(previous)
+            rule_evaluations = list(previous)
             shared_reason = self._missing_shared_requirement(
                 definition.requirements,
                 capabilities,
                 project_is_complete,
             )
             for target in targets:
-                cached = reuse.get((rule_id, target))
-                if cached is not None:
-                    rule_evaluations.append(cached)
-                    continue
                 reason = shared_reason or self._missing_target_requirement(
                     definition.requirements,
                     target,
@@ -326,7 +318,15 @@ class PolicyEngine:
                             cause=error.__class__.__name__,
                         )
                     )
-            evaluations.extend(sorted(rule_evaluations, key=lambda item: item.target))
+            if type(self._scheduler) is not RuleScheduler:
+                rule_evaluations.sort(key=lambda item: item.target)
+            elif previous and targets:
+                # Both runs are target-sorted and cover disjoint modules. A stable
+                # module sort preserves symbol/call order within each module.
+                rule_evaluations.sort(
+                    key=lambda item: item.target.module_id.value if item.target.module_id else ""
+                )
+            evaluations.extend(rule_evaluations)
         # Registry iteration and scheduler targets are already deterministic and sorted.
         ordered = tuple(evaluations)
         findings = tuple(
@@ -341,16 +341,11 @@ class PolicyEngine:
                 ),
             )
         )
-        coverage = _coverage(enabled_rules, ordered, context)
+        coverage = _coverage(enabled_rules, ordered, context, self._registry)
         approval_keys = tuple(
             sorted({key for evaluation in ordered for key in evaluation.approval_keys})
         )
         result = PolicyRunResult(ordered, findings, tuple(issues), coverage, approval_keys)
-        reused = (
-            sum(len(items) for items in reuse_by_rule.values())
-            if prior_by_rule is not None
-            else sum((item.rule_id, item.target) in reuse for item in ordered)
-        )
         return _Execution(result, reused, len(ordered) - reused)
 
     @staticmethod
@@ -400,6 +395,7 @@ def _coverage(
     enabled_rules: int,
     evaluations: tuple[RuleEvaluation, ...],
     context: PolicyContext,
+    registry: RuleRegistry,
 ) -> CoverageReport:
     verdicts = tuple(evaluation.verdict for evaluation in evaluations)
     skipped = tuple(
@@ -431,6 +427,7 @@ def _coverage(
         indeterminate=verdicts.count(RuleVerdict.INDETERMINATE),
         skipped=skipped,
         gaps=gaps,
+        call_risks=call_risks(context, registry, skipped + gaps),
         rule_levels=tuple(
             (rule_id, setting.level)
             for rule_id, setting in context.policy.rules.items()

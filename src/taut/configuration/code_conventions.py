@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from taut.configuration.manifest import Role
+from taut.domain.frozen import FrozenMap
 from taut.domain.ids import ModuleId, SymbolId
 from taut.domain.location import ProjectPath
 
@@ -38,6 +39,10 @@ class CodeConventionPolicy:
     raw_test_http_client_constructors: tuple[SymbolId, ...] = ()
     test_http_fixture_roles: frozenset[Role] = frozenset()
     test_http_fixture_symbols: frozenset[SymbolId] = frozenset()
+
+    test_fixture_allowed_roles: FrozenMap[Role, frozenset[Role]] = field(
+        default_factory=lambda: FrozenMap[Role, frozenset[Role]]()
+    )
 
     def __post_init__(self) -> None:
         if self.shared_enum_modules != tuple(sorted(set(self.shared_enum_modules))):

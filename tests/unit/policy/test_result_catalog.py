@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import pytest
 from tests.utils.builders import analyze, make_context, make_source
 
-from taut.configuration.catalog import EffectResolutionState
+from taut.configuration.catalog import Effect, EffectResolutionState
 from taut.configuration.effective_policy import BoundaryPolicy
 from taut.domain.ids import ModuleId, RuleId, SymbolId
 from taut.loading.config_loader import default_project_configuration
+from taut.loading.effect_configuration import load_catalog
+from taut.loading.errors import PolicyConfigError
 from taut.policy.engine import PolicyEngine
 from taut.policy.rules import builtin_rule_registry
 
@@ -97,3 +100,46 @@ async def inspect(client: requests.Session):
     blocking = [item for item in result.findings if item.rule_id == RuleId("ASYNC001")]
     assert len(blocking) == 5
     assert not [item for item in result.findings if item.rule_id == RuleId("CAT001")]
+
+
+def test_async_client_lifecycle_is_distinct_from_requests_and_unclassified_methods() -> None:
+    source = make_source(
+        "app/client.py",
+        """
+import httpx
+
+class Adapter:
+    def __init__(self):
+        self.client = httpx.AsyncClient()
+    async def send(self, url):
+        await self.client.__aenter__()
+        await self.client.post(url)
+        await self.client.put(url)
+        await self.client.new_operation()
+        await self.client.aclose()
+        await self.client.__aexit__(None, None, None)
+""",
+    )
+    context = make_context(
+        analyze(source),
+        roles={"adapter": ("app/*.py",)},
+        security_policy=default_project_configuration().policy.security,
+    )
+    result = PolicyEngine(builtin_rule_registry()).run(context)
+    catalog = [item for item in result.findings if item.rule_id == RuleId("CAT001")]
+    assert [item.evidence[0].value for item in catalog] == ["httpx.AsyncClient.new_operation"]
+    logged = [item for item in result.findings if item.rule_id == RuleId("LOG001")]
+    assert {item.evidence[0].value for item in logged} == {"self.client.post", "self.client.put"}
+    calls = context.model.module(ModuleId("app.client")).calls
+    assert sum(context.effect_of(c).state is EffectResolutionState.NO_EFFECTS for c in calls) == 3
+
+
+def test_custom_transport_can_add_but_cannot_remove_a_direct_effect() -> None:
+    symbol = "httpx.AsyncClient.aclose"
+    external = {"symbol": symbol, "effects": ["external.call"]}
+    catalog = load_catalog({"effects": [external]})
+    assert catalog.entries[SymbolId(symbol)].effects == {Effect.EXTERNAL_CALL}
+    with pytest.raises(PolicyConfigError, match="cannot override"):
+        load_catalog({"effects": [external, {"symbol": symbol, "effects": []}]})
+    with pytest.raises(PolicyConfigError, match="cannot override"):
+        load_catalog({"effects": [{**external, "access": "approved_wrapper"}]})

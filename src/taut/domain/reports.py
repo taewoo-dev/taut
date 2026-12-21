@@ -18,6 +18,23 @@ class CoverageIssue:
     required_level: RuleLevel
 
 
+@dataclass(frozen=True, order=True)
+class CallRisk:
+    """Review evidence for a call site. Coordinates are one-based for CLI consumers."""
+
+    path: str
+    line: int
+    column: int
+    rule_id: str
+    role: str
+    owner: str
+    call: str
+    state: str
+    evidence: str
+    reason: str
+    candidates: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class CoverageReport:
     enabled_rules: int
@@ -29,6 +46,7 @@ class CoverageReport:
     skipped: tuple[CoverageIssue, ...]
     gaps: tuple[CoverageIssue, ...] = ()
     rule_levels: tuple[tuple[RuleId, RuleLevel], ...] = ()
+    call_risks: tuple[CallRisk, ...] = ()
 
     def __post_init__(self) -> None:
         counts = (

@@ -1593,6 +1593,29 @@ class UnsafeResponse(BaseModel):
     ]
 
 
+def test_opaque_dump_is_checked_only_when_fed_into_bulk_mapping() -> None:
+    source = make_source(
+        "app/schemas/user.py",
+        """from typing import Any
+from pydantic import BaseModel
+
+class UserResponse(BaseModel):
+    @classmethod
+    def from_result(cls, result: Any) -> "UserResponse":
+        log(result.model_dump())
+        return cls(**result.model_dump())
+""",
+    )
+    result = _run(
+        source,
+        roles={"schema": ("app/schemas/**",)},
+        allowed_imports={"schema": frozenset({"schema"})},
+        code_policy=replace(_code_policy(), response_mapper_name="from_result"),
+    )
+    hits = [f for f in result.findings if f.rule_id == RuleId("SCHEMA003")]
+    assert [f.primary_location.display_line for f in hits] == [8, 8]
+
+
 def test_multi_write_atomicity_propagates_first_party_helpers_and_accepts_decorator() -> None:
     model = make_source(
         "app/models/user.py",

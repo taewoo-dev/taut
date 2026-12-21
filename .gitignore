@@ -14,12 +14,22 @@ dist/
 /.taut_cache/
 /logs/
 /docs/*
+!/docs/README.md
+!/docs/operations.md
+!/docs/performance.md
+!/docs/refactoring/
+/docs/refactoring/*
+!/docs/refactoring/backend-taut/
+/docs/refactoring/backend-taut/*
+!/docs/refactoring/backend-taut/uncertainty-migration-matrix.json
 !/docs/plugins.md
 !/docs/getting-started.md
 !/docs/configuration-conventions.md
 !/docs/detection-quality.md
 !/docs/db-session-case.md
 !/docs/reference.md
+!/docs/review.md
+!/docs/test-layers.md
 !/docs/launch/
 
 # Keep only distributable demo files in this directory.

@@ -1,7 +1,7 @@
 {
   "schema": "taut.backend_uncertainty_migration.v2",
   "version": "0.2.0",
-  "expected_builtin_count": 49,
+  "expected_builtin_count": 50,
   "implemented_evidence": {
     "scope": "groups A-D",
     "status": "implemented",
@@ -2714,6 +2714,61 @@
       "heuristic_provider_migration": {
         "current_heuristics": "none observed in evaluator; verify derived facts are complete",
         "provider_opportunity": "typed provider fact with completeness/confidence"
+      },
+      "implementation_group": "C",
+      "group_files": [
+        "src/taut/policy/rules/construction_boundaries.py",
+        "src/taut/policy/rules/conventions.py",
+        "src/taut/policy/rules/test_boundaries.py",
+        "src/taut/policy/rules/classification.py",
+        "src/taut/policy/rules/exceptions.py",
+        "src/taut/policy/rules/external_calls.py",
+        "src/taut/policy/rules/security.py"
+      ],
+      "dependencies": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "id": "TEST003",
+      "source_module": "src/taut/policy/rules/test_boundaries.py",
+      "evaluator": {
+        "class": "TestFixtureBoundaryRule",
+        "function": "evaluate"
+      },
+      "target": "module",
+      "syntax_only": false,
+      "semantic_facts_consumed": [
+        "pytest fixture declarations, visibility, and dependency requests"
+      ],
+      "resolution_source": "FixtureGraph reads pytest fixture confidence, visibility, and literal request metadata",
+      "resolution_policy": {
+        "resolved": "evaluate",
+        "conditional": "indeterminate",
+        "ambiguous": "indeterminate",
+        "unresolved": "indeterminate",
+        "dynamic": "indeterminate"
+      },
+      "missing_capability_completeness": {
+        "missing_capability": "indeterminate",
+        "incomplete_project": "indeterminate",
+        "insufficient_analysis_stage": "indeterminate",
+        "missing_required_fact": "indeterminate"
+      },
+      "current_code_evidence": {
+        "module": "src/taut/policy/rules/test_boundaries.py",
+        "anchors": [
+          "TestFixtureBoundaryRule.evaluate",
+          "FixtureGraph.closure",
+          "TEST003 RuleDefinition"
+        ],
+        "current_uncertainty_behavior": "indeterminate for unresolved requests; failures retain additional coverage gaps"
+      },
+      "required_code_test_change": "Implemented in tests/unit/policy/test_test_layers.py and tests/integration/test_test_layer_example.py",
+      "heuristic_provider_migration": {
+        "current_heuristics": "static pytest naming/visibility subset; custom collection and plugin fixtures remain unproven",
+        "provider_opportunity": "pytest collection integration for runtime-only fixture resolution"
       },
       "implementation_group": "C",
       "group_files": [

@@ -4,43 +4,23 @@ import ast
 from collections import defaultdict
 from collections.abc import Sequence
 
-from taut.analysis.contracts import SourceInput
+from taut.analysis.contracts import ContextManagerProvider, ModuleTypeLinks, SourceInput, TypeTarget
 from taut.analysis.module_identity import absolute_import_base
+from taut.analysis.python.closure_flow import ClosureFlow
 from taut.analysis.python.fact_ids import next_fact_id
 from taut.analysis.python.identity import PYTHON_AST_IDENTITY
-from taut.analysis.python.known_types import context_item_type
+from taut.analysis.python.known_types import BUILTIN_CALLABLES, context_item_type
+from taut.analysis.python.member_links import method_reference, module_type_links
+from taut.analysis.python.receiver_flow import ReceiverFlow
 from taut.analysis.python.resolver_primitives import Scope, node_range, written_name
 from taut.analysis.python.scope_flow import BindingState, PythonScopeFlow
+from taut.analysis.python.scope_names import collect_scope_names
+from taut.analysis.python.type_annotations import annotation_type
 from taut.analysis.python.value_types import PythonValueTypesMixin
 from taut.domain.facts import FactKind, ResolutionState, SymbolRef
 from taut.domain.ids import FactId, SymbolId
 from taut.domain.location import SourceRange
 from taut.domain.provenance import Provenance
-
-_BUILTINS = frozenset(
-    {
-        "__import__",
-        "bool",
-        "dict",
-        "enumerate",
-        "float",
-        "getattr",
-        "int",
-        "len",
-        "list",
-        "max",
-        "min",
-        "open",
-        "print",
-        "range",
-        "set",
-        "str",
-        "sum",
-        "super",
-        "tuple",
-        "zip",
-    }
-)
 
 
 class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
@@ -49,14 +29,22 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
     def __init__(self, source: SourceInput) -> None:
         self.source = source
         self._symbols: dict[str, SymbolId] = {}
+        self._wildcard_import = False
         self.current_scope: SymbolId | None = None
         self.scopes: dict[SymbolId | None, Scope] = {None: Scope(None, None, "module")}
-        self.bindings: dict[SymbolId | None, dict[str, SymbolId]] = defaultdict(dict)
         self.binding_states: dict[SymbolId | None, dict[str, BindingState]] = defaultdict(dict)
-        self._shared_flow_maps: set[int] = set()
-        self.type_bindings: dict[SymbolId | None, dict[str, SymbolId]] = defaultdict(dict)
+        self._branch_baselines = []
+        self.type_bindings: dict[SymbolId | None, dict[str, BindingState]] = defaultdict(dict)
         self.future_bindings: dict[SymbolId | None, dict[str, SymbolId]] = defaultdict(dict)
-        self.types: dict[SymbolId | None, dict[str, SymbolId]] = defaultdict(dict)
+        self.class_symbols: set[SymbolId] = set()
+        self._values = ReceiverFlow()
+        self._closures = ClosureFlow()
+        self._assignment_types: dict[ast.Name, tuple[TypeTarget | None, TypeTarget | None]] = {}
+        self._assignment_methods: dict[ast.Name, TypeTarget] = {}
+        self._annotation_types: dict[ast.expr, TypeTarget | None] = {}
+        self._typed_members: dict[ast.AST, TypeTarget] = {}
+        self._member_owners: list[tuple[FactId, TypeTarget]] = []
+        self._type_exports: tuple[tuple[SymbolId, TypeTarget], ...] = ()
         self.local_names: dict[SymbolId, set[str]] = defaultdict(set)
         self.global_names: dict[SymbolId, set[str]] = defaultdict(set)
         self.nonlocal_names: dict[SymbolId, set[str]] = defaultdict(set)
@@ -70,8 +58,10 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
         self._resolutions: dict[ast.AST, SymbolRef] = {}
         self.node_scopes: dict[ast.AST, SymbolId] = {}
         self.variable_symbols: set[SymbolId] = set()
-        self.class_symbols: set[SymbolId] = set()
-        self.context_manager_providers: dict[SymbolId, SymbolId] = {}
+        self.function_returns: dict[
+            ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr | None]
+        ] = {}
+        self.context_manager_providers: dict[SymbolId, ContextManagerProvider] = {}
 
     def _symbol(self, value: str) -> SymbolId:
         symbol = self._symbols.get(value)
@@ -84,77 +74,78 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
         """Plan lexical scopes without making executable bindings visible early."""
         for statement in statements:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                symbol = self._child_symbol(scope, statement.name)
-                self.node_scopes[statement] = symbol
-                self.scopes[symbol] = Scope(
-                    symbol,
-                    scope,
-                    "class" if isinstance(statement, ast.ClassDef) else "function",
-                )
+                self._prime_definition(statement, scope)
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
                 if scope is None:
-                    self.future_bindings[scope][statement.name] = symbol
-                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    outer_expressions: list[ast.AST] = [
-                        *statement.decorator_list,
-                        *statement.args.defaults,
-                        *(item for item in statement.args.kw_defaults if item),
-                        *(
-                            argument.annotation
-                            for argument in (
-                                *statement.args.posonlyargs,
-                                *statement.args.args,
-                                *statement.args.kwonlyargs,
-                            )
-                            if argument.annotation is not None
-                        ),
-                    ]
-                    if statement.returns is not None:
-                        outer_expressions.append(statement.returns)
-                    self._prime_scope_nodes(outer_expressions, scope)
-                    self._plan_function_names(statement, symbol)
-                    self.local_names[symbol].update(
-                        argument.arg
-                        for argument in (
-                            *statement.args.posonlyargs,
-                            *statement.args.args,
-                            *statement.args.kwonlyargs,
-                        )
-                    )
-                    if statement.args.vararg is not None:
-                        self.local_names[symbol].add(statement.args.vararg.arg)
-                    if statement.args.kwarg is not None:
-                        self.local_names[symbol].add(statement.args.kwarg.arg)
-                else:
-                    self._prime_scope_nodes([*statement.decorator_list, *statement.bases], scope)
-                self._prime_scope_nodes(statement.body, symbol)
-            elif isinstance(statement, ast.Import):
-                if scope is None:
-                    for alias in statement.names:
-                        self.future_bindings[scope][alias.asname or alias.name.split(".")[0]] = (
-                            self._symbol(alias.name if alias.asname else alias.name.split(".")[0])
-                        )
-            elif isinstance(statement, ast.ImportFrom):
-                if scope is None:
-                    base = self._absolute_import_base(statement.module, statement.level)
-                    for alias in statement.names:
-                        if alias.name != "*":
-                            self.future_bindings[scope][alias.asname or alias.name] = self._symbol(
-                                f"{base}.{alias.name}" if base else alias.name
-                            )
+                    self._prime_import(statement)
             else:
                 if scope is None:
-                    future_statement = statement
+                    future = statement
                     if isinstance(statement, ast.If) and self._is_type_checking_test(
                         statement.test
                     ):
-                        future_statement = ast.If(
-                            test=statement.test,
-                            body=statement.orelse,
-                            orelse=[],
-                        )
-                    for name in self._statement_assigned_names(future_statement):
+                        future = ast.If(test=statement.test, body=statement.orelse, orelse=[])
+                    for name in collect_scope_names([future]).assigned:
                         self.future_bindings[None][name] = self._child_symbol(None, name)
                 self._prime_scope_nodes([statement], scope)
+
+    def _prime_import(self, node: ast.Import | ast.ImportFrom) -> None:
+        future = self.future_bindings[None]
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.partition(".")[0]
+                future[alias.asname or root] = self._symbol(alias.name if alias.asname else root)
+            return
+        base = self._absolute_import_base(node.module, node.level)
+        for alias in node.names:
+            if alias.name == "*":
+                self._wildcard_import = True
+            else:
+                future[alias.asname or alias.name] = self._symbol(
+                    f"{base}.{alias.name}" if base else alias.name
+                )
+
+    def _prime_definition(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+        scope: SymbolId | None,
+    ) -> None:
+        symbol = self._child_symbol(scope, node.name)
+        self.node_scopes[node] = symbol
+        kind = "class" if isinstance(node, ast.ClassDef) else "function"
+        self.scopes[symbol] = Scope(symbol, scope, kind)
+        if scope is None:
+            self.future_bindings[scope][node.name] = symbol
+        if isinstance(node, ast.ClassDef):
+            self._prime_scope_nodes([*node.decorator_list, *node.bases], scope)
+        else:
+            args = node.args
+            outer: list[ast.AST] = [
+                *node.decorator_list,
+                *args.defaults,
+                *(item for item in args.kw_defaults if item),
+                *(
+                    arg.annotation
+                    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+                    if arg.annotation is not None
+                ),
+            ]
+            if node.returns is not None:
+                outer.append(node.returns)
+            self._prime_scope_nodes(outer, scope)
+            self._plan_function_names(node, symbol)
+            self._bind_parameter_names(args, symbol)
+        self._prime_scope_nodes(node.body, symbol)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._closures.plan(node, symbol, self.node_scopes, self.local_names)
+
+    def _bind_parameter_names(self, args: ast.arguments, symbol: SymbolId) -> None:
+        names = self.local_names[symbol]
+        names.update(arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs))
+        if args.vararg is not None:
+            names.add(args.vararg.arg)
+        if args.kwarg is not None:
+            names.add(args.kwarg.arg)
 
     def _is_type_checking_test(self, node: ast.expr) -> bool:
         if isinstance(node, ast.Name):
@@ -169,45 +160,19 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
     def _plan_function_names(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, scope: SymbolId
     ) -> None:
-        globals_: set[str] = set()
-        nonlocals: set[str] = set()
-        for statement in node.body:
-            for child in self._same_scope_nodes(statement):
-                if isinstance(child, ast.Global):
-                    globals_.update(child.names)
-                elif isinstance(child, ast.Nonlocal):
-                    nonlocals.update(child.names)
-        self.global_names[scope].update(globals_)
-        self.nonlocal_names[scope].update(nonlocals)
-        for statement in node.body:
-            self.local_names[scope].update(self._statement_assigned_names(statement))
-        self.local_names[scope].difference_update(globals_ | nonlocals)
-
-    def _same_scope_nodes(self, node: ast.AST) -> list[ast.AST]:
-        result = [node]
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            return result
-        for child in ast.iter_child_nodes(node):
-            result.extend(self._same_scope_nodes(child))
-        return result
-
-    def _statement_assigned_names(self, statement: ast.stmt) -> set[str]:
-        names: set[str] = set()
-        for node in self._same_scope_nodes(statement):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                names.add(node.id)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(node.name)
-            elif isinstance(node, ast.Import):
-                names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                names.update(
-                    alias.asname or alias.name for alias in node.names if alias.name != "*"
-                )
-        return names
+        names = collect_scope_names(node.body)
+        self.global_names[scope].update(names.globals)
+        self.nonlocal_names[scope].update(names.nonlocals)
+        self.local_names[scope].update(names.assigned)
+        self.local_names[scope].difference_update(names.globals, names.nonlocals)
+        self.function_returns[node] = names.returns
 
     def _prime_scope_nodes(self, nodes: Sequence[ast.AST], scope: SymbolId | None) -> None:
         for node in nodes:
+            if scope is None and isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+                self._wildcard_import = True
+            if isinstance(node, (ast.Name, ast.Constant)) or not node._fields:
+                continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 if node not in self.node_scopes:
                     self._prime_statements([node], scope)
@@ -219,36 +184,39 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
                 symbol = self._synthetic_symbol(scope, "lambda", node)
                 self.node_scopes[node] = symbol
                 self.scopes[symbol] = Scope(symbol, scope, "function")
-                arguments = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-                self.local_names[symbol].update(argument.arg for argument in arguments)
-                if node.args.vararg:
-                    self.local_names[symbol].add(node.args.vararg.arg)
-                if node.args.kwarg:
-                    self.local_names[symbol].add(node.args.kwarg.arg)
+                self._bind_parameter_names(node.args, symbol)
                 self._prime_scope_nodes([node.body], symbol)
                 continue
             if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                first, *rest = node.generators
-                self._prime_scope_nodes([first.iter], scope)
-                symbol = self._synthetic_symbol(scope, "comprehension", node)
-                self.node_scopes[node] = symbol
-                self.scopes[symbol] = Scope(symbol, scope, "comprehension")
-                for generator in node.generators:
-                    self.local_names[symbol].update(
-                        child.id
-                        for child in ast.walk(generator.target)
-                        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
-                    )
-                scoped_nodes: list[ast.AST] = [first.target, *first.ifs]
-                for generator in rest:
-                    scoped_nodes.extend([generator.iter, generator.target, *generator.ifs])
-                if isinstance(node, ast.DictComp):
-                    scoped_nodes.extend([node.key, node.value])
-                else:
-                    scoped_nodes.append(node.elt)
-                self._prime_scope_nodes(scoped_nodes, symbol)
+                self._prime_comprehension(node, scope)
                 continue
             self._prime_scope_nodes(list(ast.iter_child_nodes(node)), scope)
+
+    def _prime_comprehension(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+        scope: SymbolId | None,
+    ) -> None:
+        """Only the first iterable is evaluated in the enclosing scope."""
+        first, *rest = node.generators
+        self._prime_scope_nodes([first.iter], scope)
+        symbol = self._synthetic_symbol(scope, "comprehension", node)
+        self.node_scopes[node] = symbol
+        self.scopes[symbol] = Scope(symbol, scope, "comprehension")
+        for generator in node.generators:
+            self.local_names[symbol].update(
+                child.id
+                for child in ast.walk(generator.target)
+                if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
+            )
+        scoped_nodes: list[ast.AST] = [first.target, *first.ifs]
+        for generator in rest:
+            scoped_nodes.extend([generator.iter, generator.target, *generator.ifs])
+        if isinstance(node, ast.DictComp):
+            scoped_nodes.extend([node.key, node.value])
+        else:
+            scoped_nodes.append(node.elt)
+        self._prime_scope_nodes(scoped_nodes, symbol)
 
     def _synthetic_symbol(self, scope: SymbolId | None, kind: str, node: ast.expr) -> SymbolId:
         parent = scope.value if scope else self.source.module_id.value
@@ -299,60 +267,48 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
                     parent = self.scopes[parent].parent
             scope = parent
 
-    def _lookup(self, name: str, *, type_only: bool = False) -> SymbolId | None:
-        table = self.types if type_only else self.bindings
-        if (
-            self.current_scope in self.global_names
-            and name in self.global_names[self.current_scope]
-        ):
-            return table[None].get(name)
-        if (
-            self.current_scope in self.nonlocal_names
-            and name in self.nonlocal_names[self.current_scope]
-        ):
-            scope = self.scopes[self.current_scope].parent
-            while scope is not None:
-                if scope in self.local_names and name in self.local_names[scope]:
-                    return table[scope].get(name)
-                scope = self.scopes[scope].parent
-        if self.current_scope in self.local_names and name in self.local_names[self.current_scope]:
-            return table[self.current_scope].get(name)
+    def _lookup_type(self, name: str) -> TypeTarget | None:
+        state = self._lookup_binding_state(name)
+        return state.value_type if state is not None else None
+
+    def _lookup_type_binding(self, name: str) -> BindingState | None:
         for scope in self._scope_chain():
-            if (value := table[scope].get(name)) is not None:
-                return value
-            if (
-                scope is None
-                and self.current_scope is not None
-                and not type_only
-                and (value := self.future_bindings[None].get(name)) is not None
+            if (state := self.type_bindings[scope].get(name)) is not None:
+                return state
+            if name in self.binding_states[scope] or (
+                scope is not None and name in self.local_names.get(scope, ())
             ):
-                return value
+                break
         return None
 
     def _lookup_binding_state(self, name: str) -> BindingState | None:
-        if self._type_resolution_depth:
-            for scope in self._scope_chain():
-                if (symbol := self.type_bindings[scope].get(name)) is not None:
-                    return BindingState(frozenset({symbol}), True, frozenset())
-        if (
-            self.current_scope in self.global_names
-            and name in self.global_names[self.current_scope]
-        ):
+        if (self._type_resolution_depth or self._type_checking_depth) and (
+            state := self._lookup_type_binding(name)
+        ) is not None:
+            return state
+        current = self.current_scope
+        if current is not None and name in self.global_names.get(current, ()):
             return self.binding_states[None].get(name) or self._future_binding_state(name)
-        if (
-            self.current_scope in self.nonlocal_names
-            and name in self.nonlocal_names[self.current_scope]
-        ):
-            scope = self.scopes[self.current_scope].parent
+        if current is not None and name in self.nonlocal_names.get(current, ()):
+            scope = self.scopes[current].parent
             while scope is not None:
-                if scope in self.local_names and name in self.local_names[scope]:
+                if name in self.local_names.get(scope, ()):
                     return self.binding_states[scope].get(name)
                 scope = self.scopes[scope].parent
-        if self.current_scope in self.local_names and name in self.local_names[self.current_scope]:
-            return self.binding_states[self.current_scope].get(name)
+        if current is not None and name in self.local_names.get(current, ()):
+            return self.binding_states[current].get(name)
+        return self._lookup_enclosing_state(name)
+
+    def _lookup_enclosing_state(self, name: str) -> BindingState | None:
         for scope in self._scope_chain():
             if (state := self.binding_states[scope].get(name)) is not None:
                 return state
+            if (
+                scope is not None
+                and (captured := self._closures.lookup(scope, name, self.binding_states))
+                is not None
+            ):
+                return captured
             if (
                 scope is None
                 and self.current_scope is not None
@@ -367,25 +323,29 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
 
     def _declare(self, name: str, symbol: SymbolId, binding_id: FactId | None = None) -> None:
         scope = self._binding_scope(name)
-        if self._type_checking_depth:
-            self.type_bindings[scope][name] = symbol
-            return
-        self._prepare_flow_write(scope)
-        self.types[scope].pop(name, None)
-        self.bindings[scope][name] = symbol
-        self.binding_states[scope][name] = BindingState(
-            frozenset({symbol}), True, frozenset({binding_id}) if binding_id else frozenset()
+        ids: frozenset[FactId] = frozenset({binding_id}) if binding_id else frozenset()
+        # Imports and declarations can also appear alongside an assignment
+        # alias in another branch. Keep their identity in the same join.
+        self._write_binding(
+            scope, name, BindingState(frozenset({symbol}), True, ids, alias_target=symbol)
         )
 
-    def _declare_assignment(self, name: str, binding_id: FactId | None = None) -> None:
+    def _declare_assignment(
+        self,
+        name: str,
+        binding_id: FactId | None = None,
+        value_type: TypeTarget | None = None,
+        alias_target: TypeTarget | None = None,
+        bound_method: TypeTarget | None = None,
+    ) -> None:
         scope = self._binding_scope(name)
         symbol = self._child_symbol(scope, name)
         self.variable_symbols.add(symbol)
-        self._prepare_flow_write(scope)
-        self.types[scope].pop(name, None)
-        self.bindings[scope][name] = symbol
-        self.binding_states[scope][name] = BindingState(
-            frozenset({symbol}), True, frozenset({binding_id}) if binding_id else frozenset()
+        ids: frozenset[FactId] = frozenset({binding_id}) if binding_id else frozenset()
+        self._write_binding(
+            scope,
+            name,
+            BindingState(frozenset({symbol}), True, ids, value_type, alias_target, bound_method),
         )
 
     def _binding_scope(self, name: str) -> SymbolId | None:
@@ -422,52 +382,113 @@ class PythonSymbolResolver(PythonValueTypesMixin, PythonScopeFlow):
         state = self._lookup_binding_state(node.id) if isinstance(node, ast.Name) else None
         return tuple(sorted(state.binding_ids, key=lambda item: item.value)) if state else ()
 
+    def _resolve_name(self, node: ast.Name, name: str, provenance: Provenance) -> SymbolRef:
+        binding = self._lookup_binding_state(node.id)
+        if binding is not None:
+            if binding.bound_method is not None:
+                self._typed_members[node], ref = method_reference(
+                    binding.bound_method, name, provenance
+                )
+                return ref
+            candidates = tuple(sorted(binding.candidates, key=lambda item: item.value))
+            if len(candidates) > 1:
+                return SymbolRef(name, ResolutionState.AMBIGUOUS, None, candidates, provenance)
+            if candidates and not binding.definite:
+                return SymbolRef(name, ResolutionState.CONDITIONAL, None, candidates, provenance)
+            if candidates:
+                return SymbolRef(name, ResolutionState.RESOLVED, candidates[0], (), provenance)
+        if (
+            binding is None
+            and node.id in BUILTIN_CALLABLES
+            and not any(
+                scope is not None and node.id in self.local_names.get(scope, ())
+                for scope in self._scope_chain()
+            )
+        ):
+            symbol = self._symbol(f"builtins.{node.id}")
+            if self._wildcard_import:
+                return SymbolRef(name, ResolutionState.CONDITIONAL, None, (symbol,), provenance)
+            return SymbolRef(name, ResolutionState.RESOLVED, symbol, (), provenance)
+        return SymbolRef(name, ResolutionState.UNRESOLVED, None, (), provenance)
+
     def _resolve_uncached(self, node: ast.AST) -> SymbolRef:
         name = self._written_name(node)
         provenance = self._provenance(node)
         if isinstance(node, ast.Lambda):
             return SymbolRef(name, ResolutionState.RESOLVED, self.node_scopes[node], (), provenance)
         if isinstance(node, ast.Name):
-            binding = self._lookup_binding_state(node.id)
-            if binding is not None:
-                candidates = tuple(sorted(binding.candidates, key=lambda item: item.value))
-                if len(candidates) > 1:
-                    return SymbolRef(name, ResolutionState.AMBIGUOUS, None, candidates, provenance)
-                if candidates and not binding.definite:
-                    return SymbolRef(
-                        name, ResolutionState.CONDITIONAL, None, candidates, provenance
-                    )
-                if candidates:
-                    return SymbolRef(name, ResolutionState.RESOLVED, candidates[0], (), provenance)
-            symbol = self._symbol(f"builtins.{node.id}") if node.id in _BUILTINS else None
-            state = ResolutionState.RESOLVED if symbol is not None else ResolutionState.UNRESOLVED
-            return SymbolRef(name, state, symbol, (), provenance)
+            return self._resolve_name(node, name, provenance)
         if isinstance(node, ast.Attribute):
             return self._resolve_attribute(node)
+        if isinstance(node, ast.Call) and (target := self._literal_member(node)):
+            self._typed_members[node], ref = method_reference(target, name, provenance)
+            return ref
         if isinstance(node, (ast.Call, ast.Await)):
             inferred = self._value_type(node)
-            if inferred is not None:
+            if isinstance(inferred, SymbolId):
                 return SymbolRef(name, ResolutionState.RESOLVED, inferred, (), provenance)
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "getattr"
-        ):
-            return SymbolRef(name, ResolutionState.DYNAMIC, None, (), provenance)
         return SymbolRef(name, ResolutionState.DYNAMIC, None, (), provenance)
 
     def _annotation_symbol(self, node: ast.expr | None) -> SymbolId | None:
-        self._enter_type_resolution()
-        ref = self._resolve(node) if node is not None else None
-        self._leave_type_resolution()
-        return ref.symbol if ref and ref.state is ResolutionState.RESOLVED else None
+        target = self._annotation_type(node)
+        return target if isinstance(target, SymbolId) else None
 
-    def _context_manager_item_type(self, expression: ast.expr) -> SymbolId | None:
-        if not isinstance(expression, ast.Call):
+    def _annotation_type(self, node: ast.expr | None) -> TypeTarget | None:
+        if node is None:
             return None
+        if node not in self._annotation_types:
+            self._enter_type_resolution()
+            try:
+                self._annotation_types[node] = annotation_type(
+                    node, self._resolve, self._lookup_binding_state
+                )
+            finally:
+                self._leave_type_resolution()
+        return self._annotation_types[node]
+
+    def _implicit_alias(self, node: ast.expr) -> TypeTarget | None:
+        if not isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.IfExp)) and not (
+            isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)
+        ):
+            return None
+        # Quoted types inside Annotated are valid. An ordinary assignment
+        # of a string literal, even in a conditional, is not a type alias.
+        return annotation_type(
+            node, self._resolve, self._lookup_binding_state, forward=isinstance(node, ast.Subscript)
+        )
+
+    def _record_member(self, node: ast.AST, fact_id: FactId) -> None:
+        if (owner := self._typed_members.get(node)) is not None:
+            self._member_owners.append((fact_id, owner))
+
+    def _capture_type_exports(self) -> None:
+        exports: list[tuple[SymbolId, TypeTarget]] = []
+        states = self.binding_states[None]
+        if self.type_bindings.get(None):
+            states = states | self.type_bindings[None]
+        for name, state in states.items():
+            target = state.alias_target
+            alias = self._child_symbol(None, name)
+            if target is not None and target != alias:
+                exports.append((alias, target))
+        self._type_exports = tuple(sorted(exports))
+
+    def type_links(self) -> ModuleTypeLinks:
+        return module_type_links(
+            self.source.module_id,
+            self._type_exports,
+            self._annotation_types.values(),
+            self._member_owners,
+        )
+
+    def _context_provider(
+        self, expression: ast.Call, asynchronous: bool
+    ) -> ContextManagerProvider | None:
         provider = self._resolve(expression.func)
         if provider.state is not ResolutionState.RESOLVED or provider.symbol is None:
             return None
-        return self.context_manager_providers.get(provider.symbol) or context_item_type(
-            provider.symbol
-        )
+        configured = self.context_manager_providers.get(provider.symbol)
+        if configured:
+            return configured
+        target = context_item_type(provider.symbol, asynchronous=asynchronous)
+        return ContextManagerProvider(provider.symbol, target) if target else None

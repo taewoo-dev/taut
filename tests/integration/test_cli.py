@@ -9,6 +9,9 @@ from tests.utils.config import assurance_toml
 
 from taut.analysis.contracts import ModuleAnalysisResult, ResolverSettings, SourceInput
 from taut.analysis.python.language_adapter import PythonAstAdapter
+from taut.cache.store import CacheStore, ReportEnvelope
+from taut.check_runtime import prepare_check_runtime
+from taut.check_service import CheckRequest, discover_check_sources, run_check_request
 from taut.cli import main
 from taut.configuration.assurance import BUILTIN_ASSURANCE_FEATURES
 
@@ -201,6 +204,96 @@ def test_report_miss_reuses_unchanged_module_analysis(
 
     assert analyzed == [2, 1, 2]
     assert cached_output == fresh_output
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("extra", ["outside.py", "outside.pyi"])
+def test_report_hit_requires_unchanged_assurance_inventory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra: str
+) -> None:
+    _write_project(tmp_path, "value = 1")
+    args = ["check", str(tmp_path), "--verbose", "--format", "json"]
+    assert main(args) == 0
+    initial = capsys.readouterr().out
+    assert main(args) == 0
+    assert "taut cache: hit" in capsys.readouterr().err
+
+    (tmp_path / extra).write_text("unaccounted: int")
+    assert main(args) == 2
+    changed = capsys.readouterr()
+    assert "taut cache: miss" in changed.err
+    assert "SOURCE_UNACCOUNTED" in changed.out
+    assert main([*args, "--no-cache"]) == 2
+    assert capsys.readouterr().out == changed.out
+
+    (tmp_path / extra).unlink()
+    assert main(args) == 0
+    assert capsys.readouterr().out == initial
+
+
+@pytest.mark.integration
+def test_report_key_includes_discovery_issues_with_unchanged_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_project(tmp_path, "value = 1")
+    policy = tmp_path / ".policy" / "policy.toml"
+    policy.write_text(
+        policy.read_text().replace('source_roots = ["."]', 'source_roots = [".", "extra"]')
+    )
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    args = ["check", str(tmp_path), "--verbose"]
+    assert main(args) == 0
+    capsys.readouterr()
+    extra.rmdir()
+    assert main(args) == 2
+    assert "SOURCE_ROOT_MISSING" in capsys.readouterr().out
+
+
+@pytest.mark.integration
+def test_prepared_discovery_cannot_cross_runtime_boundaries(tmp_path: Path) -> None:
+    _write_project(tmp_path, "value = 1")
+    sources = discover_check_sources(prepare_check_runtime(tmp_path))
+    with pytest.raises(ValueError, match="discovery snapshot"):
+        run_check_request(CheckRequest(tmp_path), sources=sources)
+
+
+@pytest.mark.integration
+def test_plugin_environment_change_invalidates_cached_assurance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_project(tmp_path, "value = 1")
+    args = ["check", str(tmp_path), "--verbose"]
+    assert main(args) == 0
+    capsys.readouterr()
+    monkeypatch.setattr("taut.cli_local.plugin_environment_digest", lambda: "new")
+    assert main(args) == 0
+    assert "taut cache: miss" in capsys.readouterr().err
+
+
+@pytest.mark.integration
+def test_cache_miss_analyzes_the_same_sources_as_its_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_project(tmp_path, "value = 1")
+    service = tmp_path / "app" / "service.py"
+    args = ["check", str(tmp_path), "--verbose"]
+
+    def edit_after_lookup(store: CacheStore, fingerprint: str) -> ReportEnvelope | None:
+        service.write_text("from datetime import datetime\nvalue = datetime.now()")
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CacheStore, "get_report_envelope", edit_after_lookup)
+        assert main(args) == 0
+    initial = capsys.readouterr().out
+    assert main(args) == 1
+    assert "TIME001" in capsys.readouterr().out
+    service.write_text("value = 1")
+    assert main(args) == 0
+    cached = capsys.readouterr()
+    assert cached.out == initial
+    assert "taut cache: hit" in cached.err
 
 
 @pytest.mark.integration

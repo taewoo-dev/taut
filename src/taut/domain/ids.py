@@ -90,3 +90,12 @@ class FindingFingerprint:
 
     def __str__(self) -> str:
         return self.value
+
+
+def display_symbol(written: str) -> str:
+    # A receiver may contain arguments, literal credentials or subscript keys.
+    # Report identifiers only. Keep the full source out of diagnostic payloads.
+    parts = written.split(".")
+    if all(part.isidentifier() for part in parts):
+        return written
+    return f"<expression>.{parts[-1]}" if parts[-1].isidentifier() else "<expression>"

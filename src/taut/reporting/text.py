@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from taut.domain.diagnostics import Diagnostic, FindingDisposition
 from taut.domain.evaluations import RuleLevel
 from taut.domain.location import ConfigLocation, SourceRange
-from taut.domain.reports import RunReport
+
+if TYPE_CHECKING:
+    from taut.domain.reports import RunReport
 
 _RED = "\033[31m"
 _YELLOW = "\033[33m"
@@ -15,6 +20,21 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 DEFAULT_TEXT_WIDTH = 120
 MINIMUM_TEXT_WIDTH = 60
+SUMMARY_THRESHOLD = 12
+
+
+def rule_totals(sites: Iterable[tuple[str, str, int]]) -> list[str]:
+    """Count individual findings and distinct files before any display limit."""
+    counts: Counter[str] = Counter()
+    paths: dict[str, set[str]] = defaultdict(set)
+    for rule, path, count in sites:
+        counts[rule] += count
+        paths[rule].add(path)
+    return [
+        f"{rule} — {counts[rule]:,} finding{'s' if counts[rule] != 1 else ''} "
+        f"in {len(paths[rule]):,} file{'s' if len(paths[rule]) != 1 else ''}"
+        for rule in sorted(counts, key=lambda name: (-counts[name], name))
+    ]
 
 
 def render_text(
@@ -26,6 +46,20 @@ def render_text(
     width: int = DEFAULT_TEXT_WIDTH,
 ) -> str:
     width = max(width, MINIMUM_TEXT_WIDTH)
+    lines = _diagnostic_lines(
+        report, show_inactive=show_inactive, verbose=verbose, color=color, width=width
+    )
+    lines.extend(_analysis_issues(report, verbose=verbose, color=color, width=width))
+    lines.extend(_coverage_issues(report, color=color, width=width))
+    lines.extend(_summary_lines(report, color=color, width=width))
+    if verbose:
+        lines.extend(_verbose_lines(report, width))
+    return "\n".join(lines)
+
+
+def _diagnostic_lines(
+    report: RunReport, *, show_inactive: bool, verbose: bool, color: bool, width: int
+) -> list[str]:
     lines: list[str] = []
     for diagnostic in report.diagnostics:
         if not show_inactive and diagnostic.disposition is not FindingDisposition.ACTIVE:
@@ -57,6 +91,11 @@ def render_text(
                 )
             if diagnostic.help:
                 lines.extend(_wrap(f"  Help: {diagnostic.help}", width))
+    return lines
+
+
+def _analysis_issues(report: RunReport, *, verbose: bool, color: bool, width: int) -> list[str]:
+    lines: list[str] = []
     for issue in report.engine_issues:
         lines.extend(
             _render_issue(
@@ -85,6 +124,11 @@ def render_text(
         )
         if verbose:
             lines.extend(_wrap(f"  Help: {assurance_issue.remediation}", width))
+    return lines
+
+
+def _coverage_issues(report: RunReport, *, color: bool, width: int) -> list[str]:
+    lines: list[str] = []
     for skipped in report.coverage.skipped:
         target = skipped.target
         subject = target.module_id or target.symbol_id or target.fact_id or "project"
@@ -117,7 +161,11 @@ def render_text(
                 width=width,
             )
         )
+    return lines
 
+
+def _summary_lines(report: RunReport, *, color: bool, width: int) -> list[str]:
+    lines: list[str] = []
     active = tuple(
         item for item in report.diagnostics if item.disposition is FindingDisposition.ACTIVE
     )
@@ -128,8 +176,17 @@ def render_text(
     )
     summary = _summary(errors, warnings, check_issues, report.coverage.indeterminate)
     summary_color = _RED if report.exit_decision.code else _YELLOW if warnings else _GREEN
+    if len(active) > SUMMARY_THRESHOLD:
+        lines.extend(
+            rule_totals((d.rule_id.value, d.primary_location.path.value, 1) for d in active)
+        )
     lines.append(_paint(summary, summary_color, color))
 
+    if report.coverage.call_risks:
+        lines.append(
+            f"Call sites for review: {len(report.coverage.call_risks)} rule/site pairs. "
+            "Use --verbose for locations."
+        )
     calls = report.analysis_coverage.calls
     uncertain_calls = calls.total - calls.resolved
     if uncertain_calls:
@@ -139,11 +196,36 @@ def render_text(
                 width,
             )
         )
+    return lines
 
-    if not verbose:
-        return "\n".join(lines)
 
+def _verbose_lines(report: RunReport, width: int) -> list[str]:
+    lines: list[str] = []
     coverage = report.coverage
+    for risk in coverage.call_risks[:SUMMARY_THRESHOLD]:
+        targets = f" Candidates include {', '.join(risk.candidates)}." if risk.candidates else ""
+        message = (
+            "Verify the receiver type before assuming a transaction"
+            if risk.evidence == "operation"
+            else f"Review {risk.reason}"
+        )
+        lines.extend(
+            _wrap(
+                f"{risk.path}:{risk.line}:{risk.column} {risk.rule_id} {risk.call} "
+                f"({risk.state}) — {message}.{targets}",
+                width,
+            )
+        )
+    if len(coverage.call_risks) > SUMMARY_THRESHOLD:
+        lines.append(f"{len(coverage.call_risks) - SUMMARY_THRESHOLD} more in --format json")
+    if report.analysis_coverage.lexical_only_calls:
+        lines.extend(
+            _wrap(
+                f"Of the resolved calls, {report.analysis_coverage.lexical_only_calls} "
+                "identify only a local binding. Their callable types remain unverified.",
+                width,
+            )
+        )
     advisory = [rule.value for rule, level in coverage.rule_levels if level is RuleLevel.ADVISORY]
     if advisory:
         lines.extend(_wrap("Advisory rules (findings do not block): " + ", ".join(advisory), width))
@@ -176,7 +258,7 @@ def render_text(
     lines.append(f"Decision digest: {report.run.decision_digest}")
     reason = f" ({', '.join(report.exit_decision.reasons)})" if report.exit_decision.reasons else ""
     lines.append(f"Exit code: {report.exit_decision.code}{reason}")
-    return "\n".join(lines)
+    return lines
 
 
 def _diagnostic_label(diagnostic: Diagnostic) -> tuple[str, str]:

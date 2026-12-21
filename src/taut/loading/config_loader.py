@@ -473,6 +473,13 @@ def _validate_manifest_policy(manifest: ProjectManifest, policy: EffectivePolicy
     if missing:
         names = ", ".join(sorted(role.value for role in missing))
         raise PolicyConfigError(f"architecture.allow is missing roles: {names}")
+    fixture_roles = policy.code.test_fixture_allowed_roles
+    unknown_fixtures = (
+        set(fixture_roles) | {role for allowed in fixture_roles.values() for role in allowed}
+    ).difference(declared)
+    if unknown_fixtures:
+        names = ", ".join(sorted(role.value for role in unknown_fixtures))
+        raise PolicyConfigError(f"test_fixture_allowed_roles contains undeclared roles: {names}")
     unknown_sources = set(policy.allowed_imports).difference(declared)
     unknown_targets = {
         role for roles in policy.allowed_imports.values() for role in roles

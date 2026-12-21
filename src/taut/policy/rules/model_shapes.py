@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from taut.analysis.framework.pydantic import (
     PYDANTIC_CONFIGS,
     PYDANTIC_MODELS,
 )
-from taut.analysis.framework.pydantic_facts import PydanticConfigFact, PydanticModelFact
+from taut.analysis.framework.pydantic_facts import PydanticConfigFact
 from taut.configuration.manifest import Role
 from taut.domain.evaluations import ChangeImpact, RuleTarget, RuleTargetRef, RuleVerdict
 from taut.domain.facts import (
@@ -144,16 +145,8 @@ class ImmutableDtoRule:
         )
         if uncertainty is not None:
             return uncertainty
-        pydantic_models = {
-            context.model.canonical_symbol(item.symbol)
-            for item in context.model.capability_values(PYDANTIC_MODELS)
-            if isinstance(item, PydanticModelFact)
-        }
-        pydantic_configs = {
-            context.model.canonical_symbol(item.model): item
-            for item in context.model.capability_values(PYDANTIC_CONFIGS)
-            if isinstance(item, PydanticConfigFact)
-        }
+        pydantic_models = context.framework.pydantic_models
+        pydantic_configs: Mapping[SymbolId, PydanticConfigFact] = context.framework.pydantic_configs
 
         def pydantic_frozen(
             class_fact: ClassFact, visiting: frozenset[SymbolId] = frozenset()

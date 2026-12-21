@@ -10,8 +10,11 @@ from taut.analysis.contracts import ModuleAnalysisResult, ResolverSettings, Sour
 from taut.analysis.python.language_adapter import PythonAstAdapter
 
 
+@pytest.mark.parametrize("count,largest", [(2, 0), (120, 0), (120, 300_000)])
 def test_small_pending_batch_stays_in_process(
     monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    largest: int,
 ) -> None:
     class UnexpectedExecutor:
         def __init__(self, **_: object) -> None:
@@ -20,16 +23,15 @@ def test_small_pending_batch_stays_in_process(
     monkeypatch.setattr(
         "taut.analysis.python.language_adapter.ProcessPoolExecutor", UnexpectedExecutor
     )
-    sources = (
-        make_source("app/first.py", "first = 1"),
-        make_source("app/second.py", "second = 2"),
+    sources = tuple(
+        make_source(f"app/m{i}.py", f"value = {i} #" + ("x" * largest if i == 0 else ""))
+        for i in range(count)
     )
 
     results = PythonAstAdapter().analyze_modules(sources, ResolverSettings(), workers=4)
 
-    assert tuple(result.facts.module.id.value for result in results) == (
-        "app.first",
-        "app.second",
+    assert tuple(result.facts.module.id for result in results) == tuple(
+        source.module_id for source in sources
     )
 
 
@@ -61,7 +63,8 @@ def test_parallel_batch_caps_workers_and_preserves_order(
 
     monkeypatch.setattr("taut.analysis.python.language_adapter.ProcessPoolExecutor", InlineExecutor)
     sources = tuple(
-        make_source(f"app/module_{index:03}.py", f"value = {index}") for index in range(100)
+        make_source(f"app/module_{index:03}.py", f"value = {index} #" + "x" * 3000)
+        for index in range(100)
     )
 
     results = PythonAstAdapter().analyze_modules(sources, ResolverSettings(), workers=200)
@@ -70,3 +73,25 @@ def test_parallel_batch_caps_workers_and_preserves_order(
     assert tuple(result.facts.module.id for result in results) == tuple(
         source.module_id for source in sources
     )
+
+
+def test_few_large_modules_use_real_workers_and_match_serial_results() -> None:
+    sources = tuple(
+        make_source(
+            f"app/m{index}.py",
+            f"def f{index}(items):\n    return [v for v in items if v]\n#" + "x" * 70_000,
+        )
+        for index in range(4)
+    )
+
+    class RequireWorkerAdapter(PythonAstAdapter):
+        def analyze_module(
+            self,
+            source: SourceInput,
+            resolver: ResolverSettings | None = None,
+        ) -> ModuleAnalysisResult:
+            raise AssertionError("large batches should run in child processes")
+
+    resolver = ResolverSettings()
+    results = RequireWorkerAdapter().analyze_modules(sources, resolver, workers=2)
+    assert results == PythonAstAdapter().analyze_modules(sources, resolver, workers=1)

@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.11.0
+
+- Recheck callers when a possible override changes or when the dependency is
+  imported only for type checking. Preserve typed session ownership checks
+  and recognize synchronous cursor execution through psycopg connections.
+
+- Follow cross-module factories, injected fields, typed callables and supported
+  inherited methods. Keep opaque receivers unresolved and preserve competing targets.
+- Honor declared context manager item types for session providers. Track SQLAlchemy
+  result chains, synchronous psycopg operations and typed path expressions.
+- Show the path to blocking I/O for indirect ASYNC001 findings when available.
+  Add a source-free call gap profile and labeled flow regression cases.
+
+- Track policy gaps at the affected calls, including possible effects through
+  helpers. Report untyped transaction completions separately from violations.
+  Add `--fail-on-new-call-risks` to review and enable it in pull request CI.
+- Report local binding counts in check, review and trend. Follow typed psycopg
+  receivers, stored literal attribute lookups, HTTP client fields and injectable
+  dataclass factory defaults. Distinguish HTTPX transport setup and shutdown
+  from outgoing requests. Follow explicit one-step security function re-exports.
+
+- Add `taut trend` for monthly and explicitly selected Git snapshots, with
+  per-rule findings, function complexity, imports, coverage and policy changes.
+- Add optional review limits for call resolution loss, function growth and
+  internal import fan-out. Check resolution loss and complexity in pull request CI.
+- Publish incremental module changes only after assembly succeeds. Reverting a
+  failed edit and changing a different module now matches a fresh analysis.
+- Follow typed collection elements, literal containers, text transformations
+  and explicitly initialized inherited fields. Preserve uncertainty for
+  shadowed builtins and ambiguous receivers.
+- Evaluate labeled call sites in multi-file projects. Track safe controls,
+  uncertainty and regressions against a prior report per rule.
+
+- Resolve stored methods through imported context managers, typed factory
+  aliases and nested properties. Track shadowing of Python builtins and
+  preserve receiver types for supported `dataclasses.replace` calls.
+- Check for lost call evidence after moves, renames and role changes.
+  Protect the labeled detection corpus against removals and changed labels
+  in pull requests. Check every case for misses, false alarms and uncertainty.
+- Keep the console client lightweight for required daemon checks. Auto mode
+  prepares local fallback on startup. Verify the console entry in the installed wheel.
+- Follow typed receivers through guards, collections, fields, annotated
+  returns, context managers, bound methods, closures and direct callback
+  invocations. Refresh cached Python facts and relink callers after edits.
+- Keep confirmed violations alongside uncertain calls. Reject indirect
+  fixture approvals and report forbidden call globs against resolved symbols.
+- Separate retired code and lost call evidence from fixes in Git review.
+  Block unverified removal of enforced call findings. Preserve member results
+  when new files are outside the workspace. Enable the policy weakening gate
+  in pull request CI.
+- Report per-rule finding and file counts on large checks and reviews.
+
+- Add `taut review` for Git and working-tree comparisons, policy impact,
+  lost source coverage, new suppressions, function growth and role dependencies.
+  Include a Markdown summary in pull request CI and grouped locations in JSON.
+- Resolve session calls through `Annotated`, local aliases and re-exports.
+  Recheck dependents after alias changes and preserve uncertain candidates.
+- Track selected typed results and allow explicit empty effects on exact direct
+  operations. Approved wrappers still require declared effects.
+- Follow approved pytest clients into one direct helper when all observed
+  callers supply an approved fixture. Keep mixed and ambiguous calls restricted.
+
+- Speed up Python extraction by combining scope walks and tracking only names
+  modified by each control-flow branch. Size process-pool work by pending source volume.
+- Share pytest, FastAPI, Pydantic and database indexes within one revision.
+  Resolve deep import cycles, re-exports and function summaries iteratively.
+- Preserve warm analysis across unchanged checks and avoid repeated invalidation
+  work for shared dependencies. Recheck endpoint options, constructors and
+  private session helpers when edits in other modules can change their verdicts.
+- Invalidate old daemon
+  status and bind cached reports to source inventory, discovery issues and installed
+  extensions. Verify edits and reversions with `scripts/benchmark_scaling.py`.
+
+- Fix `TEST002` allowing HTTP calls through an unapproved fixture solely because one
+  of its dependencies was approved. Require approval of the requested fixture itself;
+  wrapper fixtures need explicit approval. Invalidate older rule decisions.
+
+- Follow recursive local `pytest_plugins` registrations and `pytest_asyncio.fixture`;
+  retain uncertainty for missing/dynamic plugins and imported fixture exports.
+- Distinguish ordinary module marks, literal indirect/sequence parametrization, and
+  unittest mock injection from fixture dependencies. Preserve local fixture precedence.
+
+- Add opt-in `TEST003` fixture dependency policies per test role, including visible
+  indirect and autouse fixtures. Report unresolved fixture requests as indeterminate.
+- Resolve approved HTTP fixtures by module/class/conftest visibility instead of
+  global fixture names; preserve literal fixture aliases and invalidate dependent checks.
+- Document unit/integration/API role boundaries using existing `rule_zones`, import,
+  call, and conftest placement policies. Add a standalone example and installed-wheel smoke.
+- Marker/path consistency, full pytest collection, and runtime resource isolation
+  remain outside the supported static test-layer checks.
+
 ## 0.10.1
 
 - Separate receiver value types from callee identities. Model known HTTP responses, awaited
@@ -264,7 +355,7 @@
 ### Verification and migration
 
 - Added source-preserving v1-v3 to v4 migration and actionable assurance remediation output.
-- Validated all three `medisolveai-auth` backends with no diagnostics, assurance issues, engine
+- Validated three application backends with no diagnostics, assurance issues, engine
   issues, skipped rules, or coverage gaps under reviewed temporary schema-v4 policies.
 - Passed 1,141 tests at 90.15% branch coverage plus Ruff, mypy, Pyright, package builds, and an
   isolated installed-wheel smoke test.

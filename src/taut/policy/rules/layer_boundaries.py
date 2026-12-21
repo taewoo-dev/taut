@@ -4,7 +4,13 @@ from dataclasses import dataclass
 
 from taut.configuration.catalog import Effect, EffectResolutionState
 from taut.configuration.manifest import Role, Zone
-from taut.domain.evaluations import ChangeImpact, RuleTarget, RuleTargetRef, RuleVerdict
+from taut.domain.evaluations import (
+    ChangeImpact,
+    EvaluationReason,
+    RuleTarget,
+    RuleTargetRef,
+    RuleVerdict,
+)
 from taut.domain.facts import AnalysisStage, CallFact, GuardKind, ImportFact, ResolutionState
 from taut.domain.findings import EvidenceItem, Finding, FindingSubject
 from taut.domain.ids import FactId, ModuleId, RuleId, SymbolId
@@ -13,6 +19,7 @@ from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
 from taut.policy.rules.helpers import (
     build_finding,
+    module_call_result,
     module_fact_uncertainty,
     unresolved_call_evaluation,
     unresolved_use_evaluation,
@@ -27,11 +34,11 @@ RULE_VERSION = 1
 DEPENDENCY_RULE_VERSION = 2
 
 _ALL_ZONES = frozenset({Zone("prod"), Zone("test"), Zone("migration"), Zone("script")})
-_ENTRY_TRANSACTION_METHODS = frozenset({"begin", "begin_nested", "commit", "rollback"})
-_QUERY_WRITE_METHODS = frozenset(
-    {"add", "add_all", "commit", "delete", "flush", "merge", "rollback"}
-)
 _QUERY_DML_NAMES = frozenset({"delete", "insert", "update"})
+
+
+def _role_version(rule_id: RuleId) -> int:
+    return 2 if rule_id in {ENTRY_RULE_ID, QUERY_RULE_ID} else RULE_VERSION
 
 
 def matches_module_prefix(name: str, prefixes: tuple[ModuleId, ...]) -> ModuleId | None:
@@ -45,28 +52,17 @@ def matches_module_prefix(name: str, prefixes: tuple[ModuleId, ...]) -> ModuleId
     )
 
 
-def _matches_import(import_fact: ImportFact, prefixes: tuple[ModuleId, ...]) -> ModuleId | None:
-    return matches_module_prefix(import_fact.imported_module_name, prefixes)
-
-
-def _matches_symbol(
-    call: CallFact, symbols: tuple[SymbolId, ...], context: PolicyContext
-) -> SymbolId | None:
-    symbol = call.ref.symbol
-    if call.ref.state is not ResolutionState.RESOLVED or symbol is None:
-        return None
-    return context.matching_symbol(symbol, symbols)
-
-
 def _symbol_in_modules(call: CallFact, modules: tuple[ModuleId, ...]) -> ModuleId | None:
     symbol = call.ref.symbol
-    if call.ref.state is not ResolutionState.RESOLVED or symbol is None:
+    if symbol is None:
         return None
     return matches_module_prefix(symbol.value, modules)
 
 
 def _database_primitive(call: CallFact, context: PolicyContext) -> str | None:
-    statement = _matches_symbol(call, context.policy.boundaries.database_statement_calls, context)
+    statement = context.matching_symbol(
+        call.ref.symbol, context.policy.boundaries.database_statement_calls
+    )
     if statement is not None:
         return statement.value
     database = context.database_query(call.id)
@@ -155,172 +151,177 @@ class _RoleBoundaryRule:
         uncertainty = module_fact_uncertainty(self.rule_id, target, context, target.module_id)
         if uncertainty is not None:
             return uncertainty
-        candidates = tuple(
-            value
-            for name in (
-                "database_statement_calls",
-                "transport_exception_calls",
-                "dependency_injection_calls",
-                "external_client_constructors",
-                "raw_sql_calls",
-            )
-            for value in getattr(context.policy.boundaries, name)
-        )
-        uncertainty = unresolved_call_evaluation(
-            self.rule_id, target, context, target.module_id, candidates
-        )
-        if uncertainty is not None:
-            return uncertainty
-        uncertainty = unresolved_use_evaluation(
-            self.rule_id, target, context, target.module_id, candidates
-        )
-        if uncertainty is not None:
-            return uncertainty
+        uncertainty = self._symbol_uncertainty(target, target.module_id, context)
         module = context.model.module(target.module_id)
-        findings: list[Finding] = []
-        for import_fact in module.imports:
-            if import_fact.context.guard is GuardKind.TYPE_CHECKING_ONLY:
-                continue
-            violation = self._import_violation(import_fact, context)
-            if violation is None:
-                continue
-            kind, value = violation
-            findings.append(
-                build_boundary_finding(
-                    self.rule_id,
-                    module_id=target.module_id,
-                    subject=import_fact.id,
-                    enclosing_symbol=import_fact.enclosing_symbol,
-                    location=import_fact.location,
-                    message_key=f"layer.{self.mode}_import",
-                    kind=kind,
-                    value=value,
-                )
-            )
+        findings = self._import_findings(module.imports, context)
+        pending: list[FactId] = []
+        covered = frozenset(
+            uncertainty.reason.call_ids if uncertainty and uncertainty.reason else ()
+        )
         for call in module.calls:
-            violation = self._call_violation(call, context)
-            if violation is None:
+            if call.ref.candidates:
+                if call.id not in covered and self._candidate_violation(call, context):
+                    pending.append(call.id)
                 continue
-            kind, value = violation
-            findings.append(
-                build_boundary_finding(
-                    self.rule_id,
-                    module_id=target.module_id,
-                    subject=call.id,
-                    enclosing_symbol=call.enclosing_symbol,
-                    location=call.location,
-                    message_key=f"layer.{self.mode}_call",
-                    kind=kind,
-                    value=value,
-                )
+            violation = self._call_violation(call, context)
+            if violation is not None:
+                findings.append(self._finding(call, "call", violation))
+        gap = None
+        if pending:
+            gap = EvaluationReason(
+                "uncertain_symbol", "Could not resolve a layer boundary call.", tuple(pending)
             )
-        return boundary_result(self.rule_id, target, findings)
+        return module_call_result(self.rule_id, target, findings, uncertainty, extra_gap=gap)
 
-    def _import_violation(
-        self,
-        import_fact: ImportFact,
-        context: PolicyContext,
-    ) -> tuple[str, str] | None:
+    def _symbol_uncertainty(
+        self, target: RuleTargetRef, module: ModuleId, context: PolicyContext
+    ) -> RuleEvaluation | None:
         boundaries = context.policy.boundaries
-        if self.mode == "entry":
-            prefix = _matches_import(import_fact, boundaries.database_modules)
-            if prefix is not None and not self._entry_kind_allowed(
-                "database", import_fact.module_id, context
+        candidates = boundaries.dependency_injection_calls
+        if not self._entry_kind_allowed("database", module, context):
+            candidates += boundaries.database_statement_calls + boundaries.raw_sql_calls
+        if not self._entry_kind_allowed("transport_exception", module, context):
+            candidates += boundaries.transport_exception_calls
+        if not self._entry_kind_allowed("external", module, context):
+            candidates += boundaries.external_client_constructors
+        return unresolved_call_evaluation(
+            self.rule_id, target, context, module, candidates
+        ) or unresolved_use_evaluation(self.rule_id, target, context, module, candidates)
+
+    def _import_findings(
+        self, imports: tuple[ImportFact, ...], context: PolicyContext
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        for item in imports:
+            if item.context.guard is GuardKind.TYPE_CHECKING_ONLY:
+                continue
+            violation = self._import_violation(item, context)
+            if violation is not None:
+                findings.append(self._finding(item, "import", violation))
+        return findings
+
+    def _finding(
+        self, item: ImportFact | CallFact, source: str, violation: tuple[str, str]
+    ) -> Finding:
+        kind, value = violation
+        return build_boundary_finding(
+            self.rule_id,
+            module_id=item.module_id,
+            subject=item.id,
+            enclosing_symbol=item.enclosing_symbol,
+            location=item.location,
+            message_key=f"layer.{self.mode}_{source}",
+            kind=kind,
+            value=value,
+            rule_version=_role_version(self.rule_id),
+        )
+
+    def _candidate_violation(self, call: CallFact, context: PolicyContext) -> bool:
+        if self.mode not in {"entry", "query"} or self._entry_kind_allowed(
+            "external", call.module_id, context
+        ):
+            return False
+        for symbol in call.ref.candidates:
+            if self.mode == "query" and context.matching_symbol(
+                symbol, context.policy.transaction_session_providers
             ):
-                return "database", import_fact.imported_name
-            prefix = _matches_import(import_fact, boundaries.external_modules)
-            if prefix is not None and not self._entry_kind_allowed(
-                "external", import_fact.module_id, context
+                return True
+            if matches_module_prefix(symbol.value, context.policy.boundaries.external_modules):
+                return True
+            entry = context.canonical_catalog.entries.get(context.model.canonical_symbol(symbol))
+            if entry is not None and Effect.EXTERNAL_CALL in entry.effects:
+                return True
+        return False
+
+    def _import_violation(self, item: ImportFact, context: PolicyContext) -> tuple[str, str] | None:
+        boundaries = context.policy.boundaries
+        rules = (
+            ("database", boundaries.database_modules, {"entry"}),
+            ("external", boundaries.external_modules, {"entry", "query", "model"}),
+            ("transport", boundaries.transport_modules, {"service", "query", "model"}),
+        )
+        for kind, prefixes, modes in rules:
+            if (
+                self.mode in modes
+                and matches_module_prefix(item.imported_module_name, prefixes)
+                and not self._entry_kind_allowed(kind, item.module_id, context)
             ):
-                return "external", import_fact.imported_name
-        elif self.mode == "service":
-            prefix = _matches_import(import_fact, boundaries.transport_modules)
-            if prefix is not None:
-                return "transport", import_fact.imported_name
-            if _is_statement_import(import_fact, boundaries.database_statement_calls):
-                return "database", import_fact.imported_name
-        elif self.mode == "query":
-            for kind, prefixes in (
-                ("external", boundaries.external_modules),
-                ("transport", boundaries.transport_modules),
-            ):
-                prefix = _matches_import(import_fact, prefixes)
-                if prefix is not None:
-                    return kind, import_fact.imported_name
-            if _is_dml_import(import_fact):
-                return "write", import_fact.imported_name
-        elif self.mode == "model":
-            for kind, prefixes in (
-                ("external", boundaries.external_modules),
-                ("transport", boundaries.transport_modules),
-            ):
-                prefix = _matches_import(import_fact, prefixes)
-                if prefix is not None:
-                    return kind, import_fact.imported_name
+                return kind, item.imported_name
+        if self.mode == "service" and _is_statement_import(
+            item, boundaries.database_statement_calls
+        ):
+            return "database", item.imported_name
+        if self.mode == "query" and _is_dml_import(item):
+            return "write", item.imported_name
         return None
 
-    def _call_violation(
-        self,
-        call: CallFact,
-        context: PolicyContext,
-    ) -> tuple[str, str] | None:
+    def _entry_violation(self, call: CallFact, context: PolicyContext) -> tuple[str, str] | None:
         boundaries = context.policy.boundaries
+        primitive = _database_primitive(call, context)
+        if primitive is not None and not self._entry_kind_allowed(
+            "database", call.module_id, context
+        ):
+            return "database", primitive
+        provider = _argument_uses_symbol(
+            call, context.policy.transaction_session_providers, context
+        )
+        if provider is not None and not self._entry_kind_allowed(
+            "session", call.module_id, context
+        ):
+            return "session", provider.value
+        exception = context.matching_symbol(call.ref.symbol, boundaries.transport_exception_calls)
+        if exception is not None and not self._entry_kind_allowed(
+            "transport_exception", call.module_id, context
+        ):
+            return "transport_exception", exception.value
+        external = _external_call(call, context)
+        if external is not None and not self._entry_kind_allowed(
+            "external", call.module_id, context
+        ):
+            return "external", external
+        return None
+
+    @staticmethod
+    def _query_violation(call: CallFact, context: PolicyContext) -> tuple[str, str] | None:
+        boundaries = context.policy.boundaries
+        database = context.database_query(call.id)
+        if database is not None and database.is_write:
+            return "write", f"{database.provider}:{database.operation}"
+        symbol = call.ref.symbol
+        if (
+            symbol is not None
+            and symbol.value.rsplit(".", maxsplit=1)[-1] in _QUERY_DML_NAMES
+            and matches_module_prefix(symbol.value, boundaries.database_modules) is not None
+        ):
+            return "write", symbol.value
+        if (
+            context.matching_symbol(symbol, context.policy.transaction_session_providers)
+            is not None
+        ):
+            return "session", call.ref.written_name
+        return None
+
+    def _call_violation(self, call: CallFact, context: PolicyContext) -> tuple[str, str] | None:
         if self.mode == "entry":
-            primitive = _database_primitive(call, context)
-            if primitive is not None and not self._entry_kind_allowed(
-                "database", call.module_id, context
-            ):
-                return "database", primitive
-            provider = _argument_uses_symbol(
-                call, context.policy.transaction_session_providers, context
-            )
-            if provider is not None and not self._entry_kind_allowed(
-                "session", call.module_id, context
-            ):
-                return "session", provider.value
-            exception = _matches_symbol(call, boundaries.transport_exception_calls, context)
-            if exception is not None and not self._entry_kind_allowed(
-                "transport_exception", call.module_id, context
-            ):
-                return "transport_exception", exception.value
-            external = _external_call(call, context)
-            if external is not None and not self._entry_kind_allowed(
-                "external", call.module_id, context
-            ):
-                return "external", external
-        elif self.mode == "service":
+            return self._entry_violation(call, context)
+        if self.mode == "service":
             primitive = _database_primitive(call, context)
             if primitive is not None:
                 return "database", primitive
-            transport = _symbol_in_modules(call, boundaries.transport_modules)
-            if transport is not None:
-                return "transport", call.ref.symbol.value if call.ref.symbol else transport.value
-        elif self.mode == "query":
-            database = context.database_query(call.id)
-            if database is not None and database.is_write:
-                return "write", f"{database.provider}:{database.operation}"
+        if self.mode == "query":
+            violation = self._query_violation(call, context)
+            if violation is not None:
+                return violation
+        if self.mode in {"query", "model"}:
+            external = _external_call(call, context)
+            if external is not None:
+                return "external", external
+        if self.mode in {"service", "model"}:
             symbol = call.ref.symbol
-            if (
-                symbol is not None
-                and symbol.value.rsplit(".", maxsplit=1)[-1] in _QUERY_DML_NAMES
-                and matches_module_prefix(symbol.value, boundaries.database_modules) is not None
+            if symbol and matches_module_prefix(
+                symbol.value, context.policy.boundaries.transport_modules
             ):
-                return "write", symbol.value
-            if (
-                _matches_symbol(call, tuple(context.policy.transaction_session_providers), context)
-                is not None
-            ):
-                return "session", call.ref.written_name
-            external = _external_call(call, context)
-            if external is not None:
-                return "external", external
-        elif self.mode == "model":
-            external = _external_call(call, context)
-            if external is not None:
-                return "external", external
-            transport = _symbol_in_modules(call, boundaries.transport_modules)
-            if transport is not None:
-                return "transport", call.ref.symbol.value if call.ref.symbol else transport.value
+                return "transport", symbol.value
         return None
 
     def _entry_kind_allowed(self, kind: str, module_id: ModuleId, context: PolicyContext) -> bool:
@@ -367,17 +368,13 @@ class DependencyInjectionBoundaryRule:
             target.module_id,
             context.policy.boundaries.dependency_injection_calls,
         )
-        if uncertainty is not None:
-            return uncertainty
         findings: list[Finding] = []
         matched = False
         calls = context.model.calls_in(target.module_id)
         calls_by_id = {call.id: call for call in calls}
         for call in calls:
-            dependency = _matches_symbol(
-                call,
-                context.policy.boundaries.dependency_injection_calls,
-                context,
+            dependency = context.matching_symbol(
+                call.ref.symbol, context.policy.boundaries.dependency_injection_calls
             )
             if dependency is None:
                 continue
@@ -399,15 +396,9 @@ class DependencyInjectionBoundaryRule:
                     rule_version=DEPENDENCY_RULE_VERSION,
                 )
             )
-        if findings:
-            return RuleEvaluation(
-                DEPENDENCY_RULE_ID,
-                target,
-                RuleVerdict.FAIL,
-                tuple(findings),
-            )
-        verdict = RuleVerdict.PASS if matched else RuleVerdict.NOT_APPLICABLE
-        return RuleEvaluation(DEPENDENCY_RULE_ID, target, verdict, ())
+        return module_call_result(
+            DEPENDENCY_RULE_ID, target, findings, uncertainty, applicable=matched
+        )
 
 
 def _dependency_registration(
@@ -469,12 +460,14 @@ def layer_boundary_rule_definitions() -> tuple[RuleDefinition, ...]:
     role_definitions = tuple(
         RuleDefinition(
             rule_id,
-            RULE_VERSION,
+            _role_version(rule_id),
             title,
             help_text,
             RuleTarget.MODULE,
             requirements,
-            ChangeImpact.SELF,
+            ChangeImpact.DEPENDENTS
+            if rule_id in {ENTRY_RULE_ID, QUERY_RULE_ID}
+            else ChangeImpact.SELF,
             implementation,
             (f"tests/fixtures/rules/{fixture}/compliant.py",),
             (f"tests/fixtures/rules/{fixture}/violation.py",),

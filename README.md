@@ -101,13 +101,15 @@ repository = ["repository"]
 bootstrap = ["bootstrap", "router"]
 ```
 
-The built-in backend pack has 49 rules covering dependency direction and cycles,
+The built-in backend pack has 50 rules covering dependency direction and cycles,
 responsibility boundaries, transaction ownership, API conventions, and selected
 async and external-call patterns. Providers include Python core, FastAPI,
 Pydantic, pytest, SQLAlchemy, and Tortoise. Each check has a supported scope;
 [read the detection limits](docs/detection-quality.md).
 
 Taut works alongside your formatter, linter, type checker, and tests.
+Test suites can opt in to [unit, integration and API boundaries](docs/test-layers.md),
+including fixture dependencies between test roles.
 
 ### Two examples from backend code
 
@@ -124,7 +126,7 @@ Installation alone does not attach agent hooks or make the agent run checks.
 To start setup yourself:
 
 ```bash
-uv add --dev pytaut==0.10.1
+uv add --dev pytaut==0.11.0
 uv run taut init . --format json
 ```
 
@@ -145,6 +147,12 @@ Use `--format json` for structured diagnostics. Exit **0** means the configured,
 supported checks completed without blocking issues; **1** means enforced
 violations; **2** means configuration, assurance, or analysis is incomplete.
 
+For repeated local checks in an editor or agent loop, run
+`uv run taut check . --daemon auto`. This starts or reuses a project daemon and
+falls back to a local check if unavailable. Stop it with `uv run taut daemon stop .`.
+See [daemon and cache operations](docs/operations.md) and
+[performance measurements](docs/performance.md).
+
 ## Add a CI gate
 
 After setup and the first checks pass, add this step to a job that has installed
@@ -161,6 +169,24 @@ the project's locked development dependencies:
 For merge enforcement, make that CI job a required check in your repository's
 branch protection or ruleset. The CLI reports failures; your CI and repository
 settings determine whether merging is blocked.
+
+## Review a change
+
+Taut 0.11.0 can compare the current checkout with a Git commit.
+From a Taut source checkout, run `uv run --locked taut review . --base HEAD`.
+Use `--head` for a second commit or `--format markdown` for a pull request summary.
+Review shows new violations, changes to analysis scope and findings hidden by
+policy changes. See [reviewing changes](docs/review.md) for CI examples,
+exit codes and how to block policy relaxations.
+
+Run `taut trend . --months 6 --worktree` to compare recent monthly Git
+snapshots with your current code. Use the review option
+`--fail-on-resolution-loss` to catch a call that loses its known target
+even if the overall number of resolved calls increases.
+`taut check . --verbose` lists [calls needing review](docs/detection-quality.md#calls-needing-review).
+Use `taut review . --base HEAD --fail-on-new-call-risks` to block new cases.
+Review can also
+[block growth in complex functions and internal imports](docs/review.md#growth-limits).
 
 ## Try it on your code
 

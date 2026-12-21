@@ -49,8 +49,8 @@ class PublicFieldDocumentationRule:
         coverage_gaps: list[EvaluationReason] = []
         provider_fields = {
             item.field.id: item
-            for item in context.model.capability_values(PYDANTIC_FIELDS)
-            if isinstance(item, PydanticFieldFact) and item.module_id == target.module_id
+            for item in context.framework.facts_in(PYDANTIC_FIELDS, target.module_id)
+            if isinstance(item, PydanticFieldFact)
         }
         for field in module.fields:
             if (

@@ -1,7 +1,8 @@
-"""Read-only anti-monitor incremental provider probe."""
+"""Read-only FastAPI incremental provider probe."""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import subprocess
@@ -29,9 +30,9 @@ def _git_status(root: Path) -> str:
 
 
 def main() -> int:
-    root = Path(
-        "/Users/taewoo/orca/workspaces/anti-monitor/backend-taut-compliance/backend"
-    ).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path, help="Configured FastAPI project in a Git checkout")
+    root = Path(parser.parse_args().project).resolve()
     status_before = _git_status(root)
     config = load_project_configuration(root)
     before = discover_sources(root, config)

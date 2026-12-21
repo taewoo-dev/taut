@@ -2,7 +2,7 @@
 
 Start with the [setup guide](getting-started.md) or run the
 [FastAPI example](../examples/architecture/README.md).
-These documents describe pytaut 0.10.0, configuration schema v5, and Python 3.12+.
+These documents describe pytaut 0.11.0, configuration schema v5, and Python 3.12+.
 
 ## Using Taut
 
@@ -10,6 +10,8 @@ These documents describe pytaut 0.10.0, configuration schema v5, and Python 3.12
 - [Reference](reference.md): CLI commands, configuration, rules, and extension contracts.
 - [Configuration conventions](configuration-conventions.md): file roles, automatic classification, and policy simplification.
 - [Detection scope](detection-quality.md): what results establish, known limits, and incremental adoption.
+- [Review and trend](review.md) compare Git revisions and track policy changes.
+- [Test layers](test-layers.md) cover fixture boundaries and test isolation.
 - [Migration guide](../MIGRATION.md): upgrading existing configurations.
 - [Cache and daemon operations](operations.md): execution modes, lifecycle, and security boundaries.
 - [Performance measurement](performance.md): reproducible benchmarks and result interpretation.

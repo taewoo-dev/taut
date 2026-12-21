@@ -8,14 +8,14 @@ from typing import Any, Literal, cast
 
 import msgspec
 
-from taut.analysis.contracts import AdapterIdentity, ModuleAnalysisResult
+from taut.analysis.contracts import AdapterIdentity, ModuleAnalysisResult, ModuleTypeLinks
 from taut.domain.facts import ModuleFacts
 from taut.domain.frozen import FrozenMap
 from taut.domain.issues import CacheErrorCode, EngineIssue, EngineIssueKind
 from taut.domain.location import ConfigLocation, ConfigPath, ProjectPath, SourceRange
 from taut.domain.relations import ModuleRelations
 
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 10
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 MAX_UNCOMPRESSED_PAYLOAD_BYTES = 256 * 1024 * 1024
 MAX_NODES = 10_000_000
@@ -61,6 +61,7 @@ class CacheEnvelope(msgspec.Struct, array_like=True):
     facts: ModuleFacts
     issues: tuple[IssueWire, ...]
     relations: ModuleRelations
+    type_links: ModuleTypeLinks = ModuleTypeLinks()
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,7 @@ def encode_module_result(result: ModuleAnalysisResult, metadata: CacheMetadata) 
         result.facts,
         tuple(_issue_wire(issue) for issue in result.issues),
         result.relations,
+        result.type_links,
     )
     payload = zlib.compress(msgspec.msgpack.encode(envelope, enc_hook=_enc_hook), level=1)
     if len(payload) > MAX_PAYLOAD_BYTES:
@@ -168,6 +170,7 @@ def decode_module_result(payload: bytes | bytearray | memoryview) -> CacheDecode
             envelope.facts,
             tuple(_issue(issue) for issue in envelope.issues),
             envelope.relations,
+            envelope.type_links,
         )
         return CacheDecodeResult(result, envelope.metadata)
     except Exception as exc:

@@ -100,6 +100,7 @@ def _code_policy() -> CodeConventionPolicy:
         exception_base_symbols=frozenset({SymbolId("app.errors.AppException")}),
         abstract_exception_symbols=frozenset({SymbolId("app.errors.AppException")}),
         error_code_enum_symbols=frozenset({SymbolId("app.errors.ErrorCode")}),
+        test_fixture_allowed_roles=FrozenMap({Role("test"): frozenset()}),
         test_root_paths=(ProjectPath("tests"),),
         raw_test_http_calls=(SymbolId("httpx.AsyncClient.get"),),
         raw_test_http_client_constructors=(SymbolId("httpx.AsyncClient"),),
@@ -147,6 +148,7 @@ def _roles(rule_id: str, variant: str) -> dict[str, tuple[str, ...]]:
         "CONFIG001": "configuration" if variant == "compliant" else "service",
         "TEST001": "test",
         "TEST002": "test",
+        "TEST003": "test",
         "HTTP001": "adapter",
         "LOG001": "adapter",
         "DTO001": "dto",
@@ -192,10 +194,12 @@ def _run_regular_fixture(
     if rule_id == "TEST001":
         test_path = "tests/conftest.py" if variant == "compliant" else "tests/unit/conftest.py"
         sources = (make_source(test_path, sources[0].content),)
-    elif rule_id == "TEST002":
+    elif rule_id in {"TEST002", "TEST003"}:
         sources = (make_source("tests/test_api.py", sources[0].content),)
     extras: list[SourceInput] = []
-    roles = _roles(rule_id, variant)
+    roles: dict[str, tuple[str, ...]] = (
+        {"test": ("tests/**",)} if rule_id == "TEST003" else _roles(rule_id, variant)
+    )
     allowed: dict[str, frozenset[str]] = {role: frozenset(roles) for role in roles}
     if rule_id == "ARCH001":
         fixture_text = sources[0].content
@@ -229,7 +233,7 @@ def _run_regular_fixture(
     context = make_context(
         snapshot,
         roles=roles,
-        zones={"test": ("tests/**",)} if rule_id in {"TEST001", "TEST002"} else None,
+        zones={"test": ("tests/**",)} if rule_id in {"TEST001", "TEST002", "TEST003"} else None,
         levels={rule_id: RuleLevel.ADVISORY if rule_id == "CAT001" else RuleLevel.ENFORCED},
         allowed_imports=allowed,
         transaction_owners=frozenset({"service"}),

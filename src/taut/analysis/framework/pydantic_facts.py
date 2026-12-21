@@ -17,7 +17,7 @@ from taut.domain.ids import ModuleId, SymbolId
 from taut.domain.provenance import Provenance
 
 PYDANTIC_PROVIDER_ID = "taut.pydantic"
-PYDANTIC_PROVIDER_VERSION = "1"
+PYDANTIC_PROVIDER_VERSION = "2"
 PYDANTIC_MODELS = "taut.pydantic.models@1"
 PYDANTIC_FIELDS = "taut.pydantic.fields@1"
 PYDANTIC_CONFIGS = "taut.pydantic.configs@1"

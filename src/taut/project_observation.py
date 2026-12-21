@@ -42,20 +42,20 @@ def observe_path(path: str) -> PathObservation:
 
 
 def python_files(root: Path, force_include: tuple[str, ...] = ()) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            {
-                path.relative_to(root).as_posix()
-                for pattern in ("*.py", "**/*.py", "*.pyi", "**/*.pyi")
-                for path in root.glob(pattern)
-                if path.is_file()
-                and (
-                    not is_ignored_path(path.relative_to(root))
-                    or any(
-                        fnmatchcase(path.relative_to(root).as_posix(), candidate)
-                        for candidate in force_include
-                    )
-                )
-            }
-        )
-    )
+    """Enumerate sources and stubs once, pruning ignored trees when safe."""
+    paths: list[str] = []
+    for directory, children, files in root.walk():
+        if not force_include:
+            children[:] = [name for name in children if name not in IGNORED_DIRECTORY_NAMES]
+        relative = directory.relative_to(root)
+        ignored = is_ignored_path(relative)
+        for name in files:
+            if not name.endswith((".py", ".pyi")):
+                continue
+            path = (relative / name).as_posix()
+            if ignored and not any(fnmatchcase(path, pattern) for pattern in force_include):
+                continue
+            # Path.walk includes symlinks to directories and broken links in files.
+            if (directory / name).is_file():
+                paths.append(path)
+    return tuple(sorted(paths))

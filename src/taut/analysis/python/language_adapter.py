@@ -12,13 +12,28 @@ from taut.analysis.contracts import (
 )
 from taut.analysis.module_analysis import ModuleAnalysis
 from taut.analysis.python.adapter import PythonFactExtractor
+from taut.analysis.python.callback_sites import with_callback_sites
 from taut.analysis.python.failed_analysis import failed_facts
 from taut.analysis.python.identity import PYTHON_AST_IDENTITY
 from taut.domain.facts import AnalysisStage
 from taut.domain.issues import EngineIssue, EngineIssueKind
 from taut.domain.location import SourceRange
 
-_MINIMUM_PARALLEL_BATCH = 100
+_MINIMUM_PARALLEL_CHARS = 256 * 1024
+
+
+def _worth_parallelizing(sources: tuple[SourceInput, ...], workers: int) -> bool:
+    # Size only the pending work. One large file cannot be split across
+    # workers, so limit its contribution to one worker's share.
+    if workers <= 1:
+        return False
+    share = (_MINIMUM_PARALLEL_CHARS + workers - 1) // workers
+    pending = 0
+    for source in sources:
+        pending += min(len(source.content), share)
+        if pending >= _MINIMUM_PARALLEL_CHARS:
+            return True
+    return False
 
 
 class PythonAstAdapter:
@@ -39,8 +54,11 @@ class PythonAstAdapter:
             with closing(PythonFactExtractor(source, resolver_settings)) as extractor:
                 facts = extractor.extract(tree)
                 relations = extractor.relations(facts)
+                type_links = with_callback_sites(tree, facts, relations, extractor.type_links())
             lifecycle.advance(AnalysisStage.FACTS_READY)
-            return ModuleAnalysisResult(facts=facts, issues=(), relations=relations)
+            return ModuleAnalysisResult(
+                facts=facts, issues=(), relations=relations, type_links=type_links
+            )
         except SyntaxError as error:
             lifecycle.fail()
             line = max((error.lineno or 1) - 1, 0)
@@ -73,7 +91,7 @@ class PythonAstAdapter:
         workers: int,
     ) -> tuple[ModuleAnalysisResult, ...]:
         effective_workers = min(workers, len(sources))
-        if effective_workers <= 1 or len(sources) < _MINIMUM_PARALLEL_BATCH:
+        if not _worth_parallelizing(sources, effective_workers):
             return tuple(self.analyze_module(source, resolver) for source in sources)
         chunk_size = max(1, len(sources) // (effective_workers * 16))
         with ProcessPoolExecutor(max_workers=effective_workers) as executor:

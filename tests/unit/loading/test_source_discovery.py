@@ -171,3 +171,57 @@ def test_force_include_can_override_engine_owned_directory_exclusion(tmp_path: P
     result = discover_sources(tmp_path, config)
 
     assert tuple(source.path.value for source in result.sources) == ("build/first_party.py",)
+
+
+def test_default_walk_matches_glob_discovery_including_symlinks_and_exclusions(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    for name in (
+        "main.py",
+        "pkg/app.py",
+        "pkg/app.pyi",
+        ".hidden/stub.pyi",
+        "pkg/.venv/shadow.py",
+        "build/output.py",
+        "distinguished/module.py",
+        "vendor/app.py",
+    ):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value = 1")
+    outside = tmp_path / "outside.py"
+    outside.write_text("external = 1")
+    (root / "outside.py").symlink_to(outside)
+    (root / "alias.py").symlink_to(root / "main.py")
+    (root / "broken.py").symlink_to(root / "missing.py")
+    (root / "alias_dir").symlink_to(root / "pkg", target_is_directory=True)
+    base = default_project_configuration()
+    config = replace(
+        base,
+        source_roots=(ProjectPath("."), ProjectPath("vendor"), ProjectPath("pkg")),
+        exclude=(*base.exclude, "custom/*.py"),
+    )
+    # Reordering equivalent patterns exercises the general glob and fnmatch paths.
+    generic = replace(
+        config, include=tuple(reversed(config.include)), exclude=tuple(reversed(config.exclude))
+    )
+    result = discover_sources(root, config)
+    assert result == discover_sources(root, generic)
+    assert {issue.code for issue in result.issues} == {
+        "SOURCE_MODULE_CONFLICT",
+        "SOURCE_SYMLINK_OUTSIDE",
+    }
+    assert {source.path.value for source in result.sources} == {
+        ".hidden/stub.pyi",
+        "alias.py",
+        "distinguished/module.py",
+        "main.py",
+        "pkg/app.py",
+    }
+    assert {entry.path.value for entry in result.report.entries if not entry.included} == {
+        "build/output.py",
+        "outside.py",
+        "pkg/.venv/shadow.py",
+        "pkg/app.pyi",
+    }

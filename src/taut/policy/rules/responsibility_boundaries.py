@@ -10,6 +10,7 @@ from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
 from taut.policy.rules.helpers import (
     build_finding,
+    module_call_result,
     module_fact_uncertainty,
     unresolved_call_evaluation,
     unresolved_import_evaluation,
@@ -129,15 +130,13 @@ class AdapterBoundaryRule:
         uncertainty = module_fact_uncertainty(ADAPTER_RULE_ID, target, context, target.module_id)
         if uncertainty is not None:
             return uncertainty
-        uncertainty = unresolved_import_evaluation(
+        import_uncertainty = unresolved_import_evaluation(
             ADAPTER_RULE_ID,
             target,
             context,
             target.module_id,
             boundaries.adapter_forbidden_modules,
         )
-        if uncertainty is not None:
-            return uncertainty
         uncertainty = unresolved_call_evaluation(
             ADAPTER_RULE_ID,
             target,
@@ -145,8 +144,6 @@ class AdapterBoundaryRule:
             target.module_id,
             boundaries.adapter_forbidden_calls,
         )
-        if uncertainty is not None:
-            return uncertainty
         module = context.model.module(target.module_id)
         findings: list[Finding] = []
         seen_imports: set[tuple[str, int, int]] = set()
@@ -180,6 +177,8 @@ class AdapterBoundaryRule:
                     )
                 )
         for call in module.calls:
+            if call.ref.candidates:
+                continue
             call_prefix = next(
                 (
                     item
@@ -211,9 +210,13 @@ class AdapterBoundaryRule:
                     ),
                 )
             )
-        if findings:
-            return RuleEvaluation(ADAPTER_RULE_ID, target, RuleVerdict.FAIL, tuple(findings))
-        return RuleEvaluation(ADAPTER_RULE_ID, target, RuleVerdict.PASS, ())
+        return module_call_result(
+            ADAPTER_RULE_ID,
+            target,
+            findings,
+            uncertainty,
+            extra_gap=import_uncertainty.reason if import_uncertainty else None,
+        )
 
 
 def responsibility_boundary_rule_definitions() -> tuple[

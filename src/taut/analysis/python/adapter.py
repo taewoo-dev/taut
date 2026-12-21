@@ -4,16 +4,11 @@ import ast
 from collections import defaultdict
 from dataclasses import replace
 
-from taut.analysis.contracts import (
-    ResolverSettings,
-    SourceInput,
-)
+from taut.analysis.contracts import ResolverSettings, SourceInput
 from taut.analysis.python.binding_forms import PythonBindingFormsMixin
-from taut.analysis.python.control_flow import PythonControlFlowVisitor
-from taut.analysis.python.expression_summary import (
-    ExpressionSummarizer,
-)
+from taut.analysis.python.expression_summary import ExpressionSummarizer
 from taut.analysis.python.fact_order import fact_sort_key
+from taut.analysis.python.flow_visitor import PythonFlowVisitor
 from taut.analysis.python.import_intent import optional_import_nodes
 from taut.analysis.python.module_relations import emit_module_relations
 from taut.analysis.python.return_summaries import (
@@ -21,9 +16,7 @@ from taut.analysis.python.return_summaries import (
     returned_mapping_keys,
 )
 from taut.analysis.python.scope_flow import BindingState
-from taut.analysis.python.symbol_resolver import (
-    PythonSymbolResolver,
-)
+from taut.analysis.python.symbol_resolver import PythonSymbolResolver
 from taut.analysis.python.syntax_context import SyntaxContextStack
 from taut.domain.facts import (
     AnalysisStage,
@@ -56,11 +49,11 @@ from taut.domain.relations import BindingKind, ModuleRelations
 _ALL_FACTS = frozenset(FactKind)
 
 
-class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
+class PythonFactExtractor(PythonBindingFormsMixin, PythonFlowVisitor):
     def __init__(self, source: SourceInput, resolver: ResolverSettings) -> None:
         PythonSymbolResolver.__init__(self, source)
         self.context_manager_providers = {
-            provider.symbol: provider.item_type for provider in resolver.context_manager_providers
+            provider.symbol: provider for provider in resolver.context_manager_providers
         }
         self.occurrences: dict[tuple[str, str, str], int] = defaultdict(int)
         self.imports: list[ImportFact] = []
@@ -77,13 +70,18 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
         self._binding_kind = BindingKind.ASSIGNMENT
         self._binding_targets: dict[ast.AST, BindingKind] = {}
         self._optional_import_nodes: set[ast.Import | ast.ImportFrom] = set()
-        self.class_symbols: set[SymbolId] = set()
         self.function_symbols: set[SymbolId] = set()
         self._function_nodes: dict[SymbolId, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self._deferred_bodies: list[tuple[SymbolId, list[ast.stmt]]] = []
         self.enclosing_contexts: list[SymbolRef] = []
         self._syntax = SyntaxContextStack()
-        self._summarizer = ExpressionSummarizer(self._resolve, self._written_name, self._location)
+        self._summarizer = ExpressionSummarizer(
+            self._resolve,
+            self._written_name,
+            self._location,
+            self._annotation_symbol,
+            self._branch_symbols,
+        )
 
     def close(self) -> None:
         """Release callbacks that otherwise keep this extractor and its AST caches cyclic."""
@@ -106,9 +104,9 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
 
     def extract(self, tree: ast.Module) -> ModuleFacts:
         self._prime_statements(tree.body, None)
-        self._index_binding_targets(tree)  # type: ignore[misc]
         self._optional_import_nodes = optional_import_nodes(tree)
         self.visit(tree)
+        self._capture_type_exports()
         deferred_index = 0
         while deferred_index < len(self._deferred_bodies):
             scope, body = self._deferred_bodies[deferred_index]
@@ -126,14 +124,8 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                 resolved_functions.append(function)
                 continue
             self.current_scope = function.symbol_id
-            resolved_functions.append(
-                replace(
-                    function,
-                    returned_symbols=resolved_return_symbols(
-                        node, self._resolve, self._written_name, self._location
-                    ),
-                )
-            )
+            returned = resolved_return_symbols(self.function_returns[node], self._summarizer)
+            resolved_functions.append(replace(function, returned_symbols=returned))
         self.functions = resolved_functions
         self.current_scope = previous_scope
         module = ModuleIdentity(
@@ -282,6 +274,7 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
         self.current_scope = symbol
         for statement in node.body:
             self.visit(statement)
+        self._register_class(node)
         self.current_scope = previous
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, is_async: bool) -> None:
@@ -323,7 +316,7 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                 location=self._location(node),
                 provenance=self._provenance(node),
                 context=self._syntax_context(),
-                returned_mapping_keys=returned_mapping_keys(node),
+                returned_mapping_keys=returned_mapping_keys(self.function_returns[node]),
             )
         )
         for decorator in node.decorator_list:
@@ -339,13 +332,20 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
             arguments += (node.args.kwarg,)
         for argument in arguments:
             parameter_symbol = self._child_symbol(symbol, argument.arg)
-            self._prepare_flow_write(symbol)
-            self.bindings[symbol][argument.arg] = parameter_symbol
             parameter_id = self._next_fact_id(
                 FactKind.FIELD, f"parameter:{symbol.value}:{argument.arg}"
             )
-            self.binding_states[symbol][argument.arg] = BindingState(
-                frozenset({parameter_symbol}), True, frozenset({parameter_id})
+            self._write_binding(
+                symbol,
+                argument.arg,
+                BindingState(
+                    frozenset({parameter_symbol}),
+                    True,
+                    frozenset({parameter_id}),
+                    None
+                    if argument in (node.args.vararg, node.args.kwarg)
+                    else self._annotation_type(argument.annotation),
+                ),
             )
             self.binding_facts.append(
                 BindingFact(
@@ -362,9 +362,6 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                     ),
                 )
             )
-            annotation = self._annotation_symbol(argument.annotation)
-            if annotation is not None:
-                self.types[symbol][argument.arg] = annotation
             if argument.annotation is not None:
                 with self._syntax.occurrence(position=SyntaxPosition.ANNOTATION):
                     self._enter_type_resolution()
@@ -375,6 +372,7 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                 self._enter_type_resolution()
                 self.visit(node.returns)
                 self._leave_type_resolution()
+        self._register_function(node, symbol)
         self._deferred_bodies.append((symbol, node.body))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -401,8 +399,38 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
         with self._syntax.occurrence(position=SyntaxPosition.DECORATOR, parent=fact_id):
             self.visit(node)
 
+    def visit_Name(self, node: ast.Name) -> None:
+        super().visit_Name(node)
+        if node in self._values.loop_shapes:
+            self._remember_value(node, self._values.loop_shapes[node], None)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        shape = self._shape_of(node.value)
+        origin = self._result_origin(node.value)
+        path = self._assignment_path(node.value, typed=shape is not None)
+        changes = self._values.overrides.capture(node.value, self._resolved_binding_ids)
+        super().visit_Assign(node)
+        for target in node.targets:
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                self._update_collection(target.value, target.slice, node.value)
+            if isinstance(target, ast.Name):
+                self._remember_value(target, shape, origin, path)
+                self._values.overrides.assign(target, changes, self._resolved_binding_ids)
+                if shape is None and origin is None:
+                    self._remember_alias(target, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        path = self._assignment_path(node.value, typed=True)
+        changes = self._values.overrides.capture(node.value, self._resolved_binding_ids)
+        super().visit_AnnAssign(node)
+        if isinstance(node.target, ast.Name):
+            self._remember_value(node.target, self._shape_annotation(node.annotation), None, path)
+            self._values.overrides.assign(node.target, changes, self._resolved_binding_ids)
+
     def visit_Call(self, node: ast.Call) -> None:
         ref = self._resolve(node.func)
+        self._closures.capture(node, ref, self.current_scope, self.binding_states)
+        self._observe_collection_call(node)
         fact_id = self._next_fact_id(
             FactKind.CALL, ref.symbol.value if ref.symbol else ref.written_name
         )
@@ -424,6 +452,7 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                 context=self._syntax_context(),
             )
         )
+        self._record_member(node.func, fact_id)
         with self._syntax.occurrence(parent=fact_id):
             self.visit(node.func)
         position = 0
@@ -462,31 +491,7 @@ class PythonFactExtractor(PythonBindingFormsMixin, PythonControlFlowVisitor):
                     context=self._syntax_context(),
                 )
             )
+            self._record_member(node, self.references[-1].id)
+        else:
+            self._values.overrides.invalidate(node, self._resolved_binding_ids)
         self.generic_visit(node)
-
-    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
-        pushed_contexts = 0
-        for item in node.items:
-            with self._syntax.occurrence(position=SyntaxPosition.CONTEXT_MANAGER):
-                self.visit(item.context_expr)
-            if isinstance(item.context_expr, ast.Call):
-                self.enclosing_contexts.append(self._resolve(item.context_expr.func))
-                pushed_contexts += 1
-            if item.optional_vars is None:
-                continue
-            item_type = self._context_manager_item_type(item.context_expr)
-            self.visit(item.optional_vars)
-            if item_type is not None and isinstance(item.optional_vars, ast.Name):
-                scope = self._binding_scope(item.optional_vars.id)
-                self._prepare_flow_write(scope)
-                self.types[scope][item.optional_vars.id] = item_type
-        for statement in node.body:
-            self.visit(statement)
-        if pushed_contexts:
-            del self.enclosing_contexts[-pushed_contexts:]
-
-    def visit_With(self, node: ast.With) -> None:
-        self._visit_with(node)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._visit_with(node)

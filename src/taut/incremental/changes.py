@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from taut.analysis.contracts import SourceInput
@@ -36,13 +37,25 @@ class ImpactGraph:
 
     @classmethod
     def from_indexes(
-        cls, changes: ChangeSet, old: ProjectIndex | None, new: ProjectIndex | None
+        cls,
+        changes: ChangeSet,
+        old: ProjectIndex | None,
+        new: ProjectIndex | None,
+        *,
+        candidate_dependencies: Iterable[tuple[ModuleId, ModuleId]] = (),
     ) -> ImpactGraph:
         reverse: dict[ModuleId, set[ModuleId]] = {}
         for index in (old, new):
             if index is not None:
                 for module, dependents in index.imported_by.items():
                     reverse.setdefault(module, set()).update(dependents)
+                # Type imports can determine the effects of runtime calls. Keep
+                # these invalidation edges out of the runtime import graph.
+                for caller, targets in index.type_imports.items():
+                    for target in targets:
+                        reverse.setdefault(target, set()).add(caller)
+        for caller, target in candidate_dependencies:
+            reverse.setdefault(target, set()).add(caller)
         impacted = set(changes.added | changes.changed | changes.removed)
         queue = list(impacted)
         while queue:

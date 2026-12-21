@@ -7,7 +7,11 @@ from taut.domain.findings import Finding
 from taut.domain.ids import ModuleId, RuleId, SymbolId
 from taut.policy.context import PolicyContext
 from taut.policy.rule import RuleDefinition, RuleEvaluation, RuleRequirements
-from taut.policy.rules.helpers import module_fact_uncertainty, unresolved_call_evaluation
+from taut.policy.rules.helpers import (
+    module_call_result,
+    module_fact_uncertainty,
+    unresolved_call_evaluation,
+)
 from taut.policy.rules.layer_boundaries import (
     RULE_VERSION,
     boundary_result,
@@ -43,8 +47,6 @@ class ImplementationConstructionRule:
         uncertainty = unresolved_call_evaluation(
             WIRING_RULE_ID, target, context, target.module_id, tuple(constructors)
         )
-        if uncertainty is not None:
-            return uncertainty
         findings: list[Finding] = []
         for call in context.model.calls_in(target.module_id):
             symbol = call.ref.symbol
@@ -72,7 +74,7 @@ class ImplementationConstructionRule:
                     rule_version=WIRING_RULE_VERSION,
                 )
             )
-        return boundary_result(WIRING_RULE_ID, target, findings)
+        return module_call_result(WIRING_RULE_ID, target, findings, uncertainty)
 
 
 def _external_annotation(
@@ -155,8 +157,6 @@ class SettingsConstructionRule:
         uncertainty = unresolved_call_evaluation(
             CONFIG_RULE_ID, target, context, target.module_id, tuple(settings_classes)
         )
-        if uncertainty is not None:
-            return uncertainty
         allowed = boundaries.configuration_roles.union(boundaries.bootstrap_roles)
         findings: list[Finding] = []
         for call in context.model.calls_in(target.module_id):
@@ -179,7 +179,7 @@ class SettingsConstructionRule:
                     value=symbol.value,
                 )
             )
-        return boundary_result(CONFIG_RULE_ID, target, findings)
+        return module_call_result(CONFIG_RULE_ID, target, findings, uncertainty)
 
 
 def construction_rule_definitions() -> tuple[RuleDefinition, ...]:
@@ -195,7 +195,7 @@ def construction_rule_definitions() -> tuple[RuleDefinition, ...]:
             ),
             RuleTarget.MODULE,
             requirements,
-            ChangeImpact.SELF,
+            ChangeImpact.DEPENDENTS,
             ImplementationConstructionRule(),
             ("tests/fixtures/rules/wiring/compliant.py",),
             ("tests/fixtures/rules/wiring/violation.py",),
@@ -222,7 +222,7 @@ def construction_rule_definitions() -> tuple[RuleDefinition, ...]:
             "use approved accessors elsewhere.",
             RuleTarget.MODULE,
             requirements,
-            ChangeImpact.SELF,
+            ChangeImpact.DEPENDENTS,
             SettingsConstructionRule(),
             ("tests/fixtures/rules/settings/compliant.py",),
             ("tests/fixtures/rules/settings/violation.py",),

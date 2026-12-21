@@ -66,6 +66,7 @@ class RuleTargetRef:
 class EvaluationReason:
     code: str
     message: str
+    call_ids: tuple[FactId, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.code.strip() or not self.message.strip():

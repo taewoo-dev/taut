@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 from taut.domain.location import ConfigLocation, SourceRange
-from taut.domain.reports import RunReport
-from taut.domain.snapshot import ResolutionCoverage
+
+if TYPE_CHECKING:
+    from taut.domain.reports import CoverageIssue, RunReport
+    from taut.domain.snapshot import ResolutionCoverage
 
 
 def render_json(report: RunReport) -> str:
@@ -53,40 +57,15 @@ def render_json(report: RunReport) -> str:
         ],
         "coverage": {
             "enabled_rules": report.coverage.enabled_rules,
+            "call_risks": [asdict(risk) for risk in report.coverage.call_risks],
             "rule_levels": {rule.value: level.value for rule, level in report.coverage.rule_levels},
             "total_targets": report.coverage.total_targets,
             "passed": report.coverage.passed,
             "failed": report.coverage.failed,
             "not_applicable": report.coverage.not_applicable,
             "indeterminate": report.coverage.indeterminate,
-            "skipped": [
-                {
-                    "rule_id": item.rule_id.value,
-                    "required_level": item.required_level.value,
-                    "target": {
-                        "kind": item.target.kind.value,
-                        "module_id": item.target.module_id.value if item.target.module_id else None,
-                        "symbol_id": item.target.symbol_id.value if item.target.symbol_id else None,
-                        "fact_id": item.target.fact_id.value if item.target.fact_id else None,
-                    },
-                    "reason": {"code": item.reason.code, "message": item.reason.message},
-                }
-                for item in report.coverage.skipped
-            ],
-            "gaps": [
-                {
-                    "rule_id": item.rule_id.value,
-                    "required_level": item.required_level.value,
-                    "target": {
-                        "kind": item.target.kind.value,
-                        "module_id": item.target.module_id.value if item.target.module_id else None,
-                        "symbol_id": item.target.symbol_id.value if item.target.symbol_id else None,
-                        "fact_id": item.target.fact_id.value if item.target.fact_id else None,
-                    },
-                    "reason": {"code": item.reason.code, "message": item.reason.message},
-                }
-                for item in report.coverage.gaps
-            ],
+            "skipped": [_issue(item) for item in report.coverage.skipped],
+            "gaps": [_issue(item) for item in report.coverage.gaps],
             "analysis": {
                 "sources": {
                     "requested": report.analysis_coverage.requested_sources,
@@ -94,6 +73,7 @@ def render_json(report: RunReport) -> str:
                     "partial": report.analysis_coverage.partial_modules,
                     "failed": report.analysis_coverage.failed_modules,
                 },
+                "lexical_only_calls": report.analysis_coverage.lexical_only_calls,
                 "calls": _resolution_coverage(report.analysis_coverage.calls),
                 "references": _resolution_coverage(report.analysis_coverage.references),
                 "imports": {
@@ -193,6 +173,21 @@ def render_configuration_error_json(engine_version: str, message: str) -> str:
         "exit": {"code": 2, "reasons": ["Configuration issue"]},
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+
+
+def _issue(item: CoverageIssue) -> dict[str, object]:
+    target = item.target
+    return {
+        "rule_id": item.rule_id.value,
+        "required_level": item.required_level.value,
+        "target": {
+            "kind": target.kind.value,
+            "module_id": target.module_id.value if target.module_id else None,
+            "symbol_id": target.symbol_id.value if target.symbol_id else None,
+            "fact_id": target.fact_id.value if target.fact_id else None,
+        },
+        "reason": {"code": item.reason.code, "message": item.reason.message},
+    }
 
 
 def _source_location(location: SourceRange) -> dict[str, object]:

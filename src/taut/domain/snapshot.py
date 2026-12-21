@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Container
 from dataclasses import dataclass, field
 
 from taut.domain.facts import (
+    CallFact,
     CompletenessState,
     ModuleFacts,
     ProjectIndex,
 )
 from taut.domain.frozen import FrozenMap
-from taut.domain.ids import ModuleId, SnapshotId
+from taut.domain.ids import ModuleId, SnapshotId, SymbolId
 from taut.domain.issues import EngineIssue
 from taut.domain.provenance import Provenance
 from taut.domain.relations import ProjectRelations
@@ -49,6 +51,26 @@ class ResolutionCoverage:
         return sum(self.values())
 
 
+def lexical_only(
+    call: CallFact, functions: Container[SymbolId], classes: Container[SymbolId]
+) -> bool:
+    """A local binding can identify a variable without identifying the callable."""
+    owner, symbol = call.enclosing_symbol, call.ref.symbol
+    return (
+        owner is not None
+        and symbol is not None
+        and symbol.value.startswith(owner.value + ".")
+        and symbol not in functions
+        and symbol not in classes
+    )
+
+
+def lexical_count(module: ModuleFacts) -> int:
+    functions = {item.symbol_id for item in module.functions}
+    classes = {item.symbol_id for item in module.classes}
+    return sum(lexical_only(call, functions, classes) for call in module.calls)
+
+
 @dataclass(frozen=True)
 class AnalysisCoverage:
     requested_sources: int
@@ -61,6 +83,7 @@ class AnalysisCoverage:
     references: ResolutionCoverage = ResolutionCoverage()
     resolved_imports: int = 0
     unresolved_imports: int = 0
+    lexical_only_calls: int = 0
 
     def __post_init__(self) -> None:
         values = (
@@ -73,6 +96,8 @@ class AnalysisCoverage:
             raise ValueError("analysis coverage counts cannot be negative")
         if self.requested_sources != sum(values[1:]):
             raise ValueError("requested source count must equal complete + partial + failed")
+        if not 0 <= self.lexical_only_calls <= self.calls.resolved:
+            raise ValueError("lexical-only calls must be a subset of resolved calls")
         if self.resolved_imports < 0 or self.unresolved_imports < 0:
             raise ValueError("import coverage counts cannot be negative")
 

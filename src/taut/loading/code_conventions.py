@@ -5,6 +5,7 @@ from typing import cast
 
 from taut.configuration.effective_policy import CodeConventionPolicy
 from taut.configuration.manifest import Role
+from taut.domain.frozen import FrozenMap
 from taut.domain.ids import ModuleId, SymbolId
 from taut.domain.location import ProjectPath
 from taut.loading.errors import PolicyConfigError
@@ -40,6 +41,7 @@ _KEYS = frozenset(
         "raw_test_http_client_constructors",
         "test_http_fixture_roles",
         "test_http_fixture_symbols",
+        "test_fixture_allowed_roles",
     }
 )
 
@@ -91,6 +93,12 @@ def load_code_conventions(value: object) -> CodeConventionPolicy:
     mapper = table.get("response_mapper_name", "from_internal")
     if not isinstance(mapper, str) or not mapper.isidentifier():
         raise PolicyConfigError("code_conventions.response_mapper_name must be a Python identifier")
+
+    fixture_permissions: list[tuple[Role, frozenset[Role]]] = []
+    for name, raw in _table(table.get("test_fixture_allowed_roles", {})).items():
+        allowed = _strings(raw, f"code_conventions.test_fixture_allowed_roles.{name}")
+        _unique(allowed, f"code_conventions.test_fixture_allowed_roles.{name}")
+        fixture_permissions.append((Role(name), frozenset(Role(item) for item in allowed)))
 
     return CodeConventionPolicy(
         dto_roles=roles("dto_roles", ["dto"]),
@@ -163,4 +171,5 @@ def load_code_conventions(value: object) -> CodeConventionPolicy:
         ),
         test_http_fixture_roles=roles("test_http_fixture_roles", []),
         test_http_fixture_symbols=symbols("test_http_fixture_symbols"),
+        test_fixture_allowed_roles=FrozenMap(fixture_permissions),
     )

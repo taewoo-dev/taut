@@ -12,9 +12,11 @@ from taut.configuration.model import ProjectConfiguration
 from taut.domain.frozen import FrozenMap
 from taut.domain.location import ConfigPath
 from taut.loading.config_loader import load_configuration_bootstrap, load_project_configuration
+from taut.loading.source_discovery import SourceDiscoveryResult, discover_sources
 from taut.policy.decision_digest import build_decision_digest
 from taut.policy.packs import RulePackV1, load_fact_provider, load_rule_pack
 from taut.policy.registry import RuleRegistry
+from taut.project_observation import python_files
 
 
 @dataclass(frozen=True)
@@ -78,4 +80,20 @@ def prepare_check_runtime(
         packs,
         registry,
         decision_digest,
+    )
+
+
+@dataclass(frozen=True)
+class CheckSources:
+    """One observation for report lookup, analysis and strict source assurance."""
+
+    runtime: CheckRuntime
+    discovery: SourceDiscoveryResult
+    inventory: tuple[str, ...]
+
+
+def discover_check_sources(runtime: CheckRuntime) -> CheckSources:
+    root, config = runtime.project_root, runtime.config
+    return CheckSources(
+        runtime, discover_sources(root, config), python_files(root, config.force_include)
     )

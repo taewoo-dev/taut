@@ -1,0 +1,71 @@
+[project]
+name = "taut-test-layers-example"
+version = "0.0.0"
+
+[tool.taut]
+schema_version = 5
+packs = ["taut.backend"]
+providers = ["taut.python-core", "taut.pytest"]
+source_roots = ["."]
+
+[tool.taut.roles]
+domain = ["app/domain.py"]
+database = ["app/database.py"]
+client = ["app/client.py"]
+unit = ["tests/unit/*.py"]
+integration = ["tests/integration/*.py"]
+api = ["tests/api/test_*.py"]
+db_fixture = ["tests/conftest.py"]
+api_fixture = ["tests/api/conftest.py"]
+
+[tool.taut.zones]
+test = ["tests/**"]
+
+[tool.taut.allow]
+domain = ["domain"]
+database = ["database"]
+client = ["client"]
+unit = ["unit", "domain"]
+integration = ["integration", "domain", "database"]
+api = ["api", "client"]
+db_fixture = ["db_fixture", "database"]
+api_fixture = ["api_fixture", "client"]
+
+# Opt in explicitly; existing projects keep their rule scopes.
+[tool.taut.rule_zones]
+ARCH001 = ["prod", "test"]
+ARCH002 = ["prod", "test"]
+BOUNDARY001 = ["prod", "test"]
+
+[[tool.taut.boundaries]]
+name = "unit-no-infrastructure"
+roles = ["unit"]
+forbidden_imports = ["app.database", "app.client"]
+forbidden_calls = ["app.database.connect", "app.client.ApiClient"]
+
+[tool.taut.code_conventions]
+test_root_paths = ["tests", "tests/api"]
+raw_test_http_calls = ["app.client.ApiClient.get"]
+raw_test_http_client_constructors = ["app.client.ApiClient"]
+test_http_fixture_roles = ["api_fixture"]
+
+[tool.taut.code_conventions.test_fixture_allowed_roles]
+unit = ["unit"]
+integration = ["db_fixture", "integration"]
+# The API client depends on db, so both fixture roles must be allowed.
+api = ["api_fixture", "db_fixture"]
+
+[tool.taut.assurance.features]
+api = "absent"
+schema = "absent"
+dto = "absent"
+snapshot = "absent"
+exception_registry = "absent"
+enum = "absent"
+database = "absent"
+transaction = "absent"
+external_calls = "absent"
+security = "absent"
+tests = "required"
+migrations = "absent"
+scripts = "absent"

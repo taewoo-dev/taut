@@ -19,7 +19,7 @@ from taut.policy.rules.helpers import (
 )
 
 RULE_ID = RuleId("TIME001")
-RULE_VERSION = 3
+RULE_VERSION = 4
 TIME_EFFECT = Effect.TIME_NOW
 
 

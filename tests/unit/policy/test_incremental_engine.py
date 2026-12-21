@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from tests.utils.builders import analyze, make_context, make_source
 
 from taut.analysis.semantic_model import SnapshotSemanticModel
+from taut.configuration.manifest import Zone
 from taut.domain.evaluations import (
     ChangeImpact,
     RuleLevel,
@@ -22,6 +23,7 @@ from taut.policy.engine import PolicyEngine
 from taut.policy.registry import RuleRegistry
 from taut.policy.rule import Rule, RuleDefinition, RuleEvaluation, RuleRequirements
 from taut.policy.rules import builtin_rule_registry
+from taut.policy.scheduler import RuleScheduler
 
 _RULE = RuleId("INCR001")
 
@@ -147,6 +149,75 @@ def test_self_impact_only_evaluates_touched_module() -> None:
     assert result.result == engine.run(new)
     assert [target.module_id for target in rule.calls[:1]] == [ModuleId("app.a")]
     assert result.state.reused_evaluations == 1
+
+
+def test_many_calls_share_one_change_selection_and_preserve_merged_target_order() -> None:
+    class CountingChanges:
+        reads = 0
+
+        @property
+        def touched(self) -> frozenset[ModuleId]:
+            self.reads += 1
+            return frozenset({ModuleId("app.middle")})
+
+    body = "".join(f"print({i})\n" for i in range(60))
+    before = ("app/a.py", body)
+    after = ("app/z.py", body)
+    old = _context(before, ("app/middle.py", body), after)
+    new = _context(before, ("app/middle.py", "print(100)\nprint(99)\n"), after)
+    changes = CountingChanges()
+    engine = _engine(CountingRule(), target=RuleTarget.CALL)
+    result = engine.run_incremental(
+        new, old, engine.run_tracked(old), changes, ImpactGraph(frozenset({ModuleId("app.middle")}))
+    )
+
+    assert changes.reads == 1
+    assert result.state.reused_evaluations == 120
+    assert result.state.evaluated_evaluations == 2
+    assert result.result == engine.run(new)
+
+
+def test_custom_scheduler_keeps_canonical_evaluation_order() -> None:
+    class ReverseScheduler(RuleScheduler):
+        def targets_for(
+            self,
+            definition: RuleDefinition,
+            context: PolicyContext,
+            applies_to_zones: frozenset[Zone] | None = None,
+        ) -> tuple[RuleTargetRef, ...]:
+            return super().targets_for(definition, context, applies_to_zones)[::-1]
+
+    context = _context(("app/b.py", "b = 1"), ("app/a.py", "a = 1"))
+    engine = PolicyEngine(RuleRegistry.build((_definition(CountingRule()),)), ReverseScheduler())
+    assert engine.run(context) == _engine(CountingRule()).run(context)
+
+
+def test_builtin_scheduler_preserves_target_reference_order_for_all_kinds() -> None:
+    source = (
+        "from datetime import datetime\n"
+        "class Zebra: pass\n"
+        "def worker(): return datetime.now()\n"
+        "def alpha(): return datetime.now()\n"
+    )
+    context = _context(("app/a/b.py", source), ("app/a.py", source), ("app/z.py", source))
+    scheduler = RuleScheduler()
+    for kind in RuleTarget:
+        targets = scheduler.targets_for(_definition(CountingRule(), target=kind), context)
+        assert targets
+        assert targets == tuple(sorted(targets))
+
+
+def test_leaf_only_edit_skips_effect_equivalence_without_consumers() -> None:
+    old = _context(("app/a.py", "value = 1"))
+    new = _context(("app/a.py", "value = 2"))
+    engine = PolicyEngine(builtin_rule_registry())
+    changes = _changed("app.a")
+    result = engine.run_incremental(
+        new, old, engine.run_tracked(old), changes, ImpactGraph(changes.touched)
+    )
+    assert old.cached_function_summary_state() is None
+    assert new.cached_function_summary_state() is None
+    assert result.result == engine.run(new)
 
 
 def test_dependents_impact_evaluates_transitive_modules() -> None:

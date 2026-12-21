@@ -83,6 +83,7 @@ RULE_IDS = tuple(
         "CONFIG001",
         "TEST001",
         "TEST002",
+        "TEST003",
         "HTTP001",
         "LOG001",
         "ARCH001",

@@ -64,10 +64,11 @@ _MESSAGES = {
         "Request dependency injection {value} is used outside an entrypoint."
     ),
     "test.nested_conftest": "{value} is outside the configured test root.",
-    "test.raw_http_client": "Test directly uses {value} instead of an approved test client.",
+    "test.fixture_role_forbidden": "Test layer forbids fixture dependency {value}.",
+    "test.raw_http_client": "Cannot trace {value} to an approved test fixture in this scope.",
     "http.timeout_missing": "External HTTP client {call} has no explicit timeout.",
     "log.external_call_unwrapped": "External call {call} is outside a registered logging context.",
-    "import.dynamic_import": "Dynamic import {call} is called in production code.",
+    "import.dynamic_import": "This zone forbids the dynamic import {call}.",
     "runtime.asyncio_run": "{call} is called inside an async function.",
     "runtime.hidden_dispatch": "Unapproved execution shortcut {call} is called.",
     "transaction.external_call_while_open": (
@@ -77,6 +78,8 @@ _MESSAGES = {
         "Multiple DB writes execute without a transaction boundary."
     ),
     "async.blocking_call": "Blocking call {call} is used inside an async function.",
+    "async.possible_blocking_io": "{call} may reach blocking I/O in this async function.",
+    "async.blocking_path": "{call} may reach blocking I/O through {path}.",
     "security.direct_access": "Role {role} directly uses security-sensitive function {call}.",
     "catalog.unknown_risky_call": "External call has no registered risk classification: {call}",
     "dto.not_frozen": "Internal DTO {symbol} is not a frozen dataclass or Pydantic model.",
@@ -240,6 +243,9 @@ def _matching_approval(
     canonical = canonicalize(symbol) if canonicalize is not None else symbol
     tokens = {str(value) for _, value in finding.arguments.items() if value is not None}
     for item in finding.evidence:
+        # An explanatory path must never widen a suppression's target.
+        if item.key == "call_chain":
+            continue
         if isinstance(item.value, tuple):
             tokens.update(item.value)
         elif item.value is not None:
@@ -282,4 +288,7 @@ def _render_message(finding: Finding) -> str:
     template = _MESSAGES.get(finding.message_key)
     if template is None:
         return finding.message_key
-    return template.format(**dict(finding.arguments.items()))
+    arguments = dict(finding.arguments.items())
+    if finding.message_key == "async.blocking_path":
+        arguments["path"] = " -> ".join(item.message for item in finding.related_locations)
+    return template.format(**arguments)

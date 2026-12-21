@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from functools import cached_property
 
 from taut.analysis.contracts import AnalysisRequest, ModuleAnalysisResult
 from taut.analysis.project_analyzer import ProjectAnalyzer, analysis_digest, resolution_coverage
 from taut.analysis.project_index import build_project_index
 from taut.domain.facts import CompletenessState, ModuleFacts
 from taut.domain.frozen import FrozenMap
-from taut.domain.ids import ModuleId, SnapshotId
+from taut.domain.ids import ModuleId, SnapshotId, SymbolId
 from taut.domain.relations import ProjectRelations
 from taut.domain.snapshot import (
     AnalysisCoverage,
     AnalysisInputDigest,
     AnalysisSnapshot,
     ResolutionCoverage,
+    lexical_count,
 )
 
 
@@ -46,6 +48,13 @@ class ModuleContribution:
     relations: ProjectRelations
     calls: ResolutionCoverage
     references: ResolutionCoverage
+    lexical_only_calls: int
+
+    @cached_property
+    def candidate_calls(self) -> frozenset[SymbolId]:
+        return frozenset(
+            target for call in self.result.facts.calls for target in call.ref.candidates
+        )
 
     @classmethod
     def build(cls, result: ModuleAnalysisResult) -> ModuleContribution:
@@ -56,6 +65,7 @@ class ModuleContribution:
             ProjectRelations(relations.bindings, (), relations.use_edges),
             resolution_coverage(tuple(call.ref.state for call in facts.calls)),
             resolution_coverage(tuple(ref.ref.state for ref in facts.references)),
+            lexical_count(facts),
         )
 
 
@@ -66,6 +76,23 @@ class ProjectAssemblyState:
     recomputed_modules: int
     reused_project_index: bool
     schema_version: int = 2
+
+    @cached_property
+    def candidate_dependencies(self) -> frozenset[tuple[ModuleId, ModuleId]]:
+        """A base class can call an override without importing the subclass."""
+        callers: dict[SymbolId, set[ModuleId]] = {}
+        for module, part in self.contributions.items():
+            for symbol in part.candidate_calls:
+                callers.setdefault(symbol, set()).add(module)
+        if not callers:
+            return frozenset()
+        return frozenset(
+            (caller, module)
+            for module, facts in self.snapshot.modules.items()
+            for function in facts.functions
+            for caller in callers.get(function.symbol_id, ())
+            if module != caller
+        )
 
     @classmethod
     def build(
@@ -126,6 +153,7 @@ class ProjectAssemblyState:
             states.count(CompletenessState.COMPLETE),
             states.count(CompletenessState.PARTIAL),
             states.count(CompletenessState.FAILED),
+            lexical_only_calls=sum(part.lexical_only_calls for part in contributions.values()),
             calls=total("calls"),
             references=total("references"),
             resolved_imports=len(project.import_edges),

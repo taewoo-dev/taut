@@ -1,0 +1,168 @@
+{
+  "schema_version": 2,
+  "kind": "synthetic_project",
+  "reviewer": "Taut repository review",
+  "files": {
+    "pyproject.toml": "[tool.taut]\nschema_version = 5\nstrict = true\nproviders = [\"taut.python-core\", \"taut.sqlalchemy\"]\ninclude = [\"app/*.py\"]\n\n[tool.taut.roles]\nrouter = [\"app/router.py\"]\ndata = [\"app/storage.py\", \"app/ports.py\", \"app/assets.py\"]\n\n[tool.taut.allow]\nrouter = [\"router\", \"data\"]\ndata = [\"data\"]\n\n[tool.taut.transaction]\nowner_roles = [\"data\"]\nsession_providers = [\"app.storage.session\"]\nboundary_contexts = [\"sqlalchemy.ext.asyncio.AsyncSession.begin\"]\n\n[tool.taut.code_conventions]\nmodel_roles = [\"data\"]\n\n[tool.taut.assurance.features]\napi = \"absent\"\nschema = \"absent\"\ndto = \"absent\"\nsnapshot = \"absent\"\nexception_registry = \"absent\"\nenum = \"absent\"\ndatabase = \"required\"\ntransaction = \"required\"\nexternal_calls = \"absent\"\nsecurity = \"absent\"\ntests = \"absent\"\nmigrations = \"absent\"\nscripts = \"absent\"\n\n\n[[tool.taut.boundaries]]\nname = \"raw-query\"\nroles = [\"router\"]\nforbidden_calls = [\"psycopg.Connection.execute\"]\n",
+    "app/storage.py": "from collections.abc import AsyncIterator, Callable, Iterator\nfrom contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager\nfrom psycopg import Connection\nfrom sqlalchemy.ext.asyncio import AsyncSession\n\n\nclass Store:\n    def __init__(self, db: AsyncSession) -> None:\n        self.db = db\n\n\nclass Journal:\n    def __init__(self) -> None:\n        self.changes: list[str] = []\n\n    def execute(self, command: str) -> None:\n        self.changes.append(command)\n\n    async def commit(self) -> None:\n        self.changes.clear()\n\n\nclass Resources:\n    acquire: Callable[[], AbstractAsyncContextManager[AsyncSession]]\n    audit: Callable[[], AbstractAsyncContextManager[Journal]]\n\n\n@asynccontextmanager\nasync def session(db: AsyncSession) -> AsyncIterator[AsyncSession]:\n    async with db.begin():\n        yield db\n\n\n@asynccontextmanager\nasync def history(log: Journal) -> AsyncIterator[Journal]:\n    yield log\n\n\n@contextmanager\ndef connection(raw: Connection[dict[str, object]]) -> Iterator[Connection[dict[str, object]]]:\n    with raw:\n        yield raw\n",
+    "app/ports.py": "from app.storage import Resources, connection, history, session as lease\n",
+    "app/assets.py": "from pathlib import Path\n\n\nclass MemoryPath:\n    def __init__(self, text: str) -> None:\n        self.text = text\n\n    def read_text(self) -> str:\n        return self.text\n\n\ndef load(root: Path, name: str) -> str:\n    return (root / name).read_text()\n\n\ndef cached(data: MemoryPath) -> str:\n    return data.read_text()\n",
+    "app/router.py": "from pathlib import Path\nfrom psycopg import AsyncConnection, Connection\nfrom app.assets import MemoryPath, cached, load\nfrom app.ports import Resources, connection, history, lease\nfrom app.storage import Journal, Store\n\n\nasync def publish(store: Store, journal: Journal) -> None:\n    async with lease(store.db) as active:\n        writer = active\n        await writer.commit()\n    async with history(journal) as local:\n        await local.commit()\n\n\nasync def save(resources: Resources) -> None:\n    async with resources.acquire() as db:\n        await db.commit()\n    async with resources.audit() as audit:\n        await audit.commit()\n\n\nasync def query(\n    raw: Connection[dict[str, object]],\n    native: AsyncConnection[dict[str, object]],\n    journal: Journal,\n) -> None:\n    with connection(raw) as driver:\n        driver.execute(\"SELECT 1\")\n    journal.execute(\"record\")\n    await native.execute(\"SELECT 1\")\n\n\nasync def report(root: Path, memory: MemoryPath) -> tuple[str, str, str, str]:\n    heading = (root / \"title.txt\").read_text()\n    cached_heading = memory.read_text()\n    return heading, cached_heading, load(root, \"report.txt\"), cached(memory)\n"
+  },
+  "cases": [
+    {
+      "id": "provider-lease",
+      "rule": "SESSION001",
+      "path": "app/router.py",
+      "line": 9,
+      "column": 16,
+      "role": "router",
+      "target": "app.ports.lease",
+      "violation": true,
+      "reason": "A router opens a session through a re-exported provider."
+    },
+    {
+      "id": "journal-lease",
+      "rule": "SESSION001",
+      "path": "app/router.py",
+      "line": 12,
+      "column": 16,
+      "role": "router",
+      "target": "app.ports.history",
+      "violation": false,
+      "reason": "The other re-export yields an in-memory journal."
+    },
+    {
+      "id": "provider-commit",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 11,
+      "column": 15,
+      "role": "router",
+      "target": "sqlalchemy.ext.asyncio.AsyncSession.commit",
+      "violation": true,
+      "reason": "An alias of the session yielded by the provider commits in a router."
+    },
+    {
+      "id": "journal-commit",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 13,
+      "column": 15,
+      "role": "router",
+      "target": "app.storage.Journal.commit",
+      "violation": false,
+      "reason": "The journal method clears an in-memory list."
+    },
+    {
+      "id": "factory-commit",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 18,
+      "column": 15,
+      "role": "router",
+      "target": "sqlalchemy.ext.asyncio.AsyncSession.commit",
+      "violation": true,
+      "reason": "A factory on a re-exported dependency yields a database session."
+    },
+    {
+      "id": "audit-commit",
+      "rule": "TX001",
+      "path": "app/router.py",
+      "line": 20,
+      "column": 15,
+      "role": "router",
+      "target": "app.storage.Journal.commit",
+      "violation": false,
+      "reason": "The audit factory on the same dependency yields a journal."
+    },
+    {
+      "id": "driver-execute",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 29,
+      "column": 9,
+      "role": "router",
+      "target": "psycopg.Connection.execute",
+      "violation": true,
+      "reason": "A synchronous connection yielded by the context manager executes a restricted query."
+    },
+    {
+      "id": "journal-execute",
+      "rule": "BOUNDARY001",
+      "path": "app/router.py",
+      "line": 30,
+      "column": 5,
+      "role": "router",
+      "target": "app.storage.Journal.execute",
+      "violation": false,
+      "reason": "The journal method records a string without executing SQL."
+    },
+    {
+      "id": "driver-blocking",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 29,
+      "column": 9,
+      "role": "router",
+      "target": "psycopg.Connection.execute",
+      "violation": true,
+      "reason": "A synchronous driver call blocks the event loop."
+    },
+    {
+      "id": "driver-native",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 31,
+      "column": 11,
+      "role": "router",
+      "target": "psycopg.AsyncConnection.execute",
+      "violation": false,
+      "reason": "The async driver executes the query through an awaited method."
+    },
+    {
+      "id": "path-read",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 35,
+      "column": 15,
+      "role": "router",
+      "target": "pathlib.Path.read_text",
+      "violation": true,
+      "reason": "A path constructed by division performs synchronous file I/O."
+    },
+    {
+      "id": "memory-read",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 36,
+      "column": 22,
+      "role": "router",
+      "target": "app.assets.MemoryPath.read_text",
+      "violation": false,
+      "reason": "The identically named method returns a string already in memory."
+    },
+    {
+      "id": "path-helper",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 37,
+      "column": 37,
+      "role": "router",
+      "target": "app.assets.load",
+      "violation": true,
+      "reason": "The imported helper reaches a blocking read in the assets module."
+    },
+    {
+      "id": "memory-helper",
+      "rule": "ASYNC001",
+      "path": "app/router.py",
+      "line": 37,
+      "column": 63,
+      "role": "router",
+      "target": "app.assets.cached",
+      "violation": false,
+      "reason": "The imported cache helper only reads an in-memory value."
+    }
+  ]
+}
